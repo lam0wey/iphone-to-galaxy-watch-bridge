@@ -1,0 +1,176 @@
+import SwiftUI
+
+struct HealthTabView: View {
+    @ObservedObject var bridge: BluetoothBridgeManager
+    @AppStorage("bridge_steps_goal") private var stepsGoal: Int = 10_000
+    @AppStorage("bridge_calories_goal") private var caloriesGoal: Int = 500
+    @State private var showGoals = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    activityRingsCard
+                    heartAndWorkoutsCard
+                    syncCard
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 96)
+            }
+            .scrollContentBackground(.hidden)
+            .navigationTitle("Здоровье")
+        }
+    }
+
+    private var activityRingsCard: some View {
+        let summary = bridge.healthKit.todaySummary
+        let stepsProgress = Double(summary.totalSteps) / Double(max(stepsGoal, 1))
+        let calProgress = Double(summary.activeCalories) / Double(max(caloriesGoal, 1))
+
+        return VStack(spacing: 18) {
+            HStack(spacing: 20) {
+                ZStack {
+                    MetricRingView(progress: stepsProgress, color: .green, lineWidth: 12)
+                        .frame(width: 112, height: 112)
+                    MetricRingView(progress: calProgress, color: .orange, lineWidth: 12)
+                        .frame(width: 82, height: 82)
+                    Image(systemName: "figure.walk")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.green)
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("ШАГИ")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Text("\(summary.totalSteps)")
+                            .font(.system(.title2, design: .rounded, weight: .bold))
+                            .foregroundStyle(.green)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("АКТИВНЫЕ ККАЛ")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Text("\(summary.activeCalories)")
+                            .font(.system(.title3, design: .rounded, weight: .bold))
+                            .foregroundStyle(.orange)
+                    }
+                }
+                Spacer()
+            }
+
+            Divider().overlay(Color.white.opacity(0.15))
+
+            HStack {
+                metricColumn(title: "Дистанция", value: formatDistance(summary.distanceMeters), color: .blue)
+                Spacer()
+                metricColumn(title: "Цель шагов", value: "\(stepsGoal)", color: .secondary)
+                Spacer()
+                metricColumn(title: "Буфер", value: "\(bridge.healthKit.pendingBufferCount)", color: bridge.healthKit.pendingBufferCount > 0 ? .orange : .secondary)
+            }
+        }
+        .padding(18)
+        .liquidGlass(cornerRadius: 24)
+    }
+
+    private var syncCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Apple Health (HealthKit)")
+                .font(.headline)
+
+            Button {
+                bridge.healthKit.requestAuthorization()
+            } label: {
+                Label(
+                    bridge.healthKit.isAuthorized ? "Доступ к Apple Health разрешён" : "Разрешить доступ к Apple Health",
+                    systemImage: bridge.healthKit.isAuthorized ? "checkmark.shield.fill" : "heart.text.square.fill"
+                )
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(bridge.healthKit.isAuthorized ? .green : .red)
+
+            Button {
+                bridge.syncHealthSummaryToWatch()
+            } label: {
+                Label("Отправить итог дня на часы", systemImage: "applewatch.and.arrow.forward")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+            }
+            .buttonStyle(.bordered)
+            .disabled(!bridge.l2capReady)
+
+            Text("Чтобы шаги iPhone и Galaxy Watch 7 не удваивались, в приложении «Здоровье → Шаги → Источники данных» поднимите Bridge Personal выше iPhone.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            DisclosureGroup("Настроить дневные цели", isExpanded: $showGoals) {
+                VStack(spacing: 10) {
+                    Stepper("Шаги: \(stepsGoal)", value: $stepsGoal, in: 2000...30000, step: 1000)
+                    Stepper("Ккал: \(caloriesGoal)", value: $caloriesGoal, in: 100...2000, step: 50)
+                }
+                .font(.subheadline)
+                .padding(.top, 6)
+            }
+        }
+        .padding(18)
+        .liquidGlass(cornerRadius: 24)
+    }
+
+    private var heartAndWorkoutsCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Пульс и тренировки", systemImage: "heart.fill")
+                    .font(.headline)
+                    .foregroundStyle(.red)
+                Spacer()
+                Text(bridge.latestHeartRateBpm > 0 ? "\(bridge.latestHeartRateBpm) уд/мин" : "— уд/мин")
+                    .font(.system(.title3, design: .rounded, weight: .bold))
+            }
+
+            if bridge.recentWorkouts.isEmpty {
+                Text("Запустите тренировку на Galaxy Watch 7 — она автоматически появится здесь и в Apple Health.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(bridge.recentWorkouts.prefix(4), id: \.syncId) { w in
+                    Divider().overlay(Color.white.opacity(0.12))
+                    let mins = max(Int((w.endMs - w.startMs) / 60000), 1)
+                    HStack {
+                        Text(w.type.capitalized)
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Text("\(mins) мин • \(Int(w.calories)) ккал")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .padding(18)
+        .liquidGlass(cornerRadius: 24)
+    }
+
+    private func metricColumn(title: String, value: String, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(color)
+        }
+    }
+
+    private func formatDistance(_ meters: Int) -> String {
+        if meters >= 1000 {
+            return String(format: "%.2f км", Double(meters) / 1000.0)
+        }
+        return "\(meters) м"
+    }
+}

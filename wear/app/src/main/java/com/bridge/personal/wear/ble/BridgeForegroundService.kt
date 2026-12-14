@@ -1,0 +1,742 @@
+package com.bridge.personal.wear.ble
+
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
+import android.bluetooth.BluetoothGattServer
+import android.bluetooth.BluetoothGattServerCallback
+import android.bluetooth.BluetoothGattService
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.le.AdvertiseCallback
+import android.bluetooth.le.AdvertiseData
+import android.bluetooth.le.AdvertiseSettings
+import android.bluetooth.le.BluetoothLeAdvertiser
+import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.Ringtone
+import android.media.RingtoneManager
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.ParcelUuid
+import android.os.VibrationEffect
+import android.os.VibratorManager
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import com.bridge.personal.wear.MainActivity
+import com.bridge.personal.wear.alarms.AlarmScheduler
+import com.bridge.personal.wear.health.HealthQueueStore
+import com.bridge.personal.wear.health.WearHealthManager
+import com.bridge.personal.wear.photos.PhotoReceiver
+import org.json.JSONArray
+import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.ArrayDeque
+import java.util.UUID
+
+/**
+ * ForegroundService holding:
+ * - BLE Peripheral (Bridge GATT + ANCS Service Solicitation)
+ * - BLE L2CAP CoC server (lossless photos, battery, Find My, alarms, clipboard, mute)
+ * - Reverse BLE GATT Client to iPhone for ANCS & AMS
+ * - BLE HID Consumer Control for native iOS Camera shutter
+ */
+@SuppressLint("MissingPermission")
+class BridgeForegroundService : Service() {
+
+    companion object {
+        private const val TAG = "BridgeFgService"
+        private const val CHANNEL_SERVICE = "bridge_service_channel"
+        private const val CHANNEL_ANCS = "bridge_ancs_channel"
+        private const val FG_NOTIFICATION_ID = 1001
+
+        const val ACTION_DISMISS_ANCS = "com.bridge.personal.wear.DISMISS_ANCS"
+        const val ACTION_POSITIVE_ANCS = "com.bridge.personal.wear.POSITIVE_ANCS"
+        const val EXTRA_ANCS_UID = "ancs_uid"
+
+        @Volatile
+        var activeInstance: BridgeForegroundService? = null
+            private set
+    }
+
+    private sealed class GattOp {
+        data class WriteChar(val char: BluetoothGattCharacteristic, val data: ByteArray) : GattOp()
+        data class WriteDesc(val char: BluetoothGattCharacteristic) : GattOp()
+    }
+
+    private val gattQueue = ArrayDeque<GattOp>()
+    private val gattLock = Any()
+    private var gattBusy = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var lastReportedBatteryPct = -1
+    private var lastReportedCharging: Boolean? = null
+
+    private lateinit var bluetoothManager: BluetoothManager
+    private var bluetoothAdapter: BluetoothAdapter? = null
+    private var advertiser: BluetoothLeAdvertiser? = null
+    private var gattServer: BluetoothGattServer? = null
+    private var clientGatt: BluetoothGatt? = null
+    private var connectedIphone: BluetoothDevice? = null
+
+    private lateinit var ancsClient: AncsClient
+    private lateinit var amsClient: AmsClient
+    private var l2capServer: L2capBridgeServer? = null
+    private var hidRemote: HidCameraRemote? = null
+    private lateinit var photoReceiver: PhotoReceiver
+    private lateinit var healthQueue: HealthQueueStore
+    private lateinit var healthManager: WearHealthManager
+
+    private var findWatchRingtone: Ringtone? = null
+    private val antiLostRunnable = Runnable {
+        if (connectedIphone == null) {
+            triggerShortVibration(longArrayOf(0, 250, 120, 250))
+        }
+    }
+
+    private val bondStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != BluetoothDevice.ACTION_BOND_STATE_CHANGED) return
+            val device = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+            }
+            val bondState = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_NONE)
+            if (bondState == BluetoothDevice.BOND_BONDED && device?.address == connectedIphone?.address) {
+                Log.i(TAG, "Bonded with iPhone, re-discovering ANCS/AMS services")
+                clientGatt?.discoverServices()
+            }
+        }
+    }
+
+    private val batteryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != Intent.ACTION_BATTERY_CHANGED) return
+            val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+            val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+            val percent = if (level >= 0 && scale > 0) (level * 100) / scale else -1
+            val charging = plugged != 0
+            if (percent != lastReportedBatteryPct || charging != lastReportedCharging) {
+                lastReportedBatteryPct = percent
+                lastReportedCharging = charging
+                val json = JSONObject()
+                    .put("percent", percent)
+                    .put("isCharging", charging)
+                    .toString()
+                sendL2capPacket(PacketType.BATTERY_STATUS, json.toByteArray(Charsets.UTF_8))
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        activeInstance = this
+        createNotificationChannels()
+        AlarmScheduler.restoreSaved(this)
+
+        bluetoothManager = getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+        bluetoothAdapter = bluetoothManager.adapter
+
+        photoReceiver = PhotoReceiver(this) { type, payload ->
+            sendL2capPacket(type, payload)
+        }
+
+        healthQueue = HealthQueueStore(this)
+        healthManager = WearHealthManager(
+            context = this,
+            queueStore = healthQueue,
+            onNewSamplesQueued = { flushHealthQueue() },
+            onWorkoutCompleted = { workoutBytes ->
+                sendL2capPacket(PacketType.WORKOUT_RECORD, workoutBytes)
+            }
+        )
+        healthManager.startPassiveMonitoring()
+
+        ancsClient = AncsClient(
+            onNotificationAdded = { notif ->
+                BridgeRepository.addOrUpdateNotification(notif)
+                if (!BridgeRepository.isMuted(notif.appId)) {
+                    postWearNotification(notif)
+                }
+            },
+            onNotificationRemoved = { uid ->
+                BridgeRepository.removeNotification(uid)
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.cancel(uid)
+            },
+            writeCharacteristic = { ch, data -> enqueueCharWrite(ch, data) }
+        )
+
+        amsClient = AmsClient(
+            onMediaUpdated = { transform -> BridgeRepository.updateMedia(transform) },
+            enqueueDescriptorWrite = { ch -> enqueueDescWrite(ch) },
+            enqueueCharacteristicWrite = { ch, data -> enqueueCharWrite(ch, data) }
+        )
+
+        registerReceiver(bondStateReceiver, IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED))
+        registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_DISMISS_ANCS -> {
+                val uid = intent.getIntExtra(EXTRA_ANCS_UID, -1)
+                if (uid != -1) ancsClient.performAction(uid, positive = false)
+                return START_STICKY
+            }
+            ACTION_POSITIVE_ANCS -> {
+                val uid = intent.getIntExtra(EXTRA_ANCS_UID, -1)
+                if (uid != -1) ancsClient.performAction(uid, positive = true)
+                return START_STICKY
+            }
+        }
+
+        startForeground(FG_NOTIFICATION_ID, buildServiceNotification("Waiting for iPhone..."))
+        startBridgeServerAndAdvertising()
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        activeInstance = null
+        mainHandler.removeCallbacks(antiLostRunnable)
+        try { unregisterReceiver(bondStateReceiver) } catch (_: Exception) {}
+        try { unregisterReceiver(batteryReceiver) } catch (_: Exception) {}
+        stopFindWatch()
+        stopAdvertising()
+        healthManager.stopPassiveMonitoring()
+        l2capServer?.stop()
+        hidRemote?.stop()
+        clientGatt?.close()
+        gattServer?.close()
+        BridgeRepository.setConnectionState(ConnectionState.STOPPED)
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    fun performAncsAction(uid: Int, positive: Boolean) {
+        ancsClient.performAction(uid, positive)
+        if (!positive) {
+            BridgeRepository.removeNotification(uid)
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(uid)
+        }
+    }
+
+    fun sendMediaCommand(command: Byte) {
+        amsClient.sendCommand(command)
+    }
+
+    fun sendL2capPacket(type: Byte, payload: ByteArray): Boolean {
+        return l2capServer?.send(type, payload) ?: false
+    }
+
+    fun sendFindIphone(start: Boolean) {
+        val json = JSONObject().put("action", if (start) "start" else "stop").toString()
+        sendL2capPacket(PacketType.FIND_DEVICE, json.toByteArray(Charsets.UTF_8))
+    }
+
+    fun sendClipboardToIphone(text: String) {
+        val json = JSONObject()
+            .put("text", text)
+            .put("timestampMs", System.currentTimeMillis())
+            .toString()
+        sendL2capPacket(PacketType.CLIPBOARD_SYNC, json.toByteArray(Charsets.UTF_8))
+    }
+
+    fun triggerCameraShutter(): Boolean {
+        return hidRemote?.triggerShutter() ?: false
+    }
+
+    fun startWorkout(type: String) = healthManager.startWorkout(type)
+
+    fun stopWorkout() = healthManager.stopWorkout()
+
+    fun flushHealthQueue() {
+        val batch = healthQueue.peekBatch(50)
+        if (batch.isNotEmpty()) {
+            sendL2capPacket(PacketType.HEALTH_BATCH, healthQueue.toBatchJson(batch))
+        }
+    }
+
+    fun sendWatchBatteryStatus() {
+        val status = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = status?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = status?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+        val plugged = status?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+        val percent = if (level >= 0 && scale > 0) (level * 100) / scale else -1
+        val json = JSONObject()
+            .put("percent", percent)
+            .put("isCharging", plugged != 0)
+            .toString()
+        sendL2capPacket(PacketType.BATTERY_STATUS, json.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun startBridgeServerAndAdvertising() {
+        val adapter = bluetoothAdapter ?: return
+        if (l2capServer == null) {
+            l2capServer = L2capBridgeServer(
+                adapter = adapter,
+                onFrameReceived = { frame -> handleL2capFrame(frame) },
+                onClientConnected = {
+                    sendWatchBatteryStatus()
+                    flushHealthQueue()
+                },
+                onClientDisconnected = {}
+            ).also { it.start() }
+        }
+
+        if (hidRemote == null) {
+            hidRemote = HidCameraRemote(this, adapter)
+        }
+
+        if (gattServer == null) {
+            gattServer = bluetoothManager.openGattServer(this, gattServerCallback)
+            val service = BluetoothGattService(
+                BridgeUuids.BRIDGE_SERVICE,
+                BluetoothGattService.SERVICE_TYPE_PRIMARY
+            )
+
+            val psmChar = BluetoothGattCharacteristic(
+                BridgeUuids.L2CAP_PSM_CHAR,
+                BluetoothGattCharacteristic.PROPERTY_READ or BluetoothGattCharacteristic.PROPERTY_NOTIFY,
+                BluetoothGattCharacteristic.PERMISSION_READ
+            ).apply {
+                addDescriptor(
+                    BluetoothGattDescriptor(
+                        BridgeUuids.CCCD,
+                        BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE
+                    )
+                )
+            }
+            val controlChar = BluetoothGattCharacteristic(
+                BridgeUuids.CONTROL_CHAR,
+                BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_NOTIFY,
+                BluetoothGattCharacteristic.PERMISSION_WRITE
+            ).apply {
+                addDescriptor(
+                    BluetoothGattDescriptor(
+                        BridgeUuids.CCCD,
+                        BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE
+                    )
+                )
+            }
+            val infoChar = BluetoothGattCharacteristic(
+                BridgeUuids.DEVICE_INFO_CHAR,
+                BluetoothGattCharacteristic.PROPERTY_READ,
+                BluetoothGattCharacteristic.PERMISSION_READ
+            )
+
+            service.addCharacteristic(psmChar)
+            service.addCharacteristic(controlChar)
+            service.addCharacteristic(infoChar)
+            gattServer?.addService(service)
+        }
+
+        startAdvertising()
+    }
+
+    private fun handleL2capFrame(frame: BridgeFrame) {
+        when (frame.type) {
+            PacketType.BATTERY_STATUS -> {
+                val obj = JSONObject(String(frame.payload, Charsets.UTF_8))
+                BridgeRepository.setIphoneBattery(
+                    BatteryInfo(obj.optInt("percent", -1), obj.optBoolean("isCharging", false))
+                )
+            }
+            PacketType.FIND_DEVICE -> {
+                val obj = JSONObject(String(frame.payload, Charsets.UTF_8))
+                if (obj.optString("action") == "start") startFindWatch() else stopFindWatch()
+            }
+            PacketType.CLIPBOARD_SYNC -> {
+                val obj = JSONObject(String(frame.payload, Charsets.UTF_8))
+                val text = obj.optString("text")
+                BridgeRepository.setClipboardText(text)
+                mainHandler.post {
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("Bridge", text))
+                }
+            }
+            PacketType.MUTE_RULE -> {
+                val obj = JSONObject(String(frame.payload, Charsets.UTF_8))
+                BridgeRepository.setMuteRule(obj.getString("bundleId"), obj.getBoolean("muted"))
+            }
+            PacketType.PHOTO_META -> photoReceiver.handleMeta(frame.payload)
+            PacketType.PHOTO_CHUNK -> photoReceiver.handleChunk(frame.payload)
+            PacketType.WIFI_TRANSFER_INFO -> photoReceiver.handleWifiTransferInfo(frame.payload)
+            PacketType.ALARM_SYNC -> AlarmScheduler.syncFromJson(this, frame.payload)
+            PacketType.HEALTH_ACK -> {
+                val obj = JSONObject(String(frame.payload, Charsets.UTF_8))
+                val arr: JSONArray = obj.optJSONArray("syncIds") ?: return
+                val ids = List(arr.length()) { idx -> arr.getString(idx) }
+                healthQueue.markAcked(ids)
+            }
+            PacketType.HEALTH_SUMMARY -> {
+                val obj = JSONObject(String(frame.payload, Charsets.UTF_8))
+                BridgeRepository.setHealthSummary(
+                    HealthSummary(
+                        totalSteps = obj.optInt("totalSteps", 0),
+                        activeCalories = obj.optInt("activeCalories", 0),
+                        distanceMeters = obj.optInt("distanceMeters", 0),
+                        updatedAtMs = obj.optLong("updatedAtMs", System.currentTimeMillis())
+                    )
+                )
+            }
+            PacketType.DEVICE_CONTROL -> {
+                val statusBytes = DeviceControlHandler.handleCommand(this, frame.payload)
+                sendL2capPacket(PacketType.DEVICE_STATUS, statusBytes)
+            }
+        }
+    }
+
+    private fun startFindWatch() {
+        BridgeRepository.setFindingWatch(true)
+        triggerShortVibration(longArrayOf(0, 600, 300, 600), repeat = 0)
+        val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        findWatchRingtone = RingtoneManager.getRingtone(this, uri)?.apply { play() }
+    }
+
+    fun stopFindWatch() {
+        BridgeRepository.setFindingWatch(false)
+        val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
+        vm.defaultVibrator.cancel()
+        findWatchRingtone?.stop()
+        findWatchRingtone = null
+    }
+
+    private fun triggerShortVibration(pattern: LongArray, repeat: Int = -1) {
+        val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
+        vm.defaultVibrator.vibrate(VibrationEffect.createWaveform(pattern, repeat))
+    }
+
+    private fun startAdvertising() {
+        advertiser = bluetoothAdapter?.bluetoothLeAdvertiser ?: return
+        val settings = AdvertiseSettings.Builder()
+            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+            .setConnectable(true)
+            .setTimeout(0)
+            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
+            .build()
+
+        val data = AdvertiseData.Builder()
+            .setIncludeDeviceName(true)
+            .addServiceUuid(ParcelUuid(BridgeUuids.BRIDGE_SERVICE))
+            .build()
+
+        val scanResponse = AdvertiseData.Builder()
+            .addServiceSolicitationUuid(ParcelUuid(BridgeUuids.ANCS_SERVICE))
+            .build()
+
+        advertiser?.startAdvertising(settings, data, scanResponse, advertiseCallback)
+        BridgeRepository.setConnectionState(ConnectionState.ADVERTISING)
+    }
+
+    private fun stopAdvertising() {
+        try {
+            advertiser?.stopAdvertising(advertiseCallback)
+        } catch (_: Exception) {
+        }
+    }
+
+    private val advertiseCallback = object : AdvertiseCallback() {
+        override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
+            Log.i(TAG, "Advertising started")
+        }
+
+        override fun onStartFailure(errorCode: Int) {
+            Log.e(TAG, "Advertising failed: $errorCode")
+        }
+    }
+
+    private val gattServerCallback = object : BluetoothGattServerCallback() {
+        override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
+            if (newState == BluetoothProfile.STATE_CONNECTED) {
+                mainHandler.removeCallbacks(antiLostRunnable)
+                connectedIphone = device
+                BridgeRepository.setConnectionState(ConnectionState.CONNECTED, device.name ?: "iPhone")
+                updateServiceNotification("Connected: ${device.name ?: "iPhone"}")
+                connectToIphoneAncs(device)
+                hidRemote?.start(device)
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                connectedIphone = null
+                clientGatt?.close()
+                clientGatt = null
+                synchronized(gattLock) {
+                    gattQueue.clear()
+                    gattBusy = false
+                }
+                BridgeRepository.setConnectionState(ConnectionState.ADVERTISING)
+                updateServiceNotification("Waiting for iPhone...")
+                mainHandler.postDelayed(antiLostRunnable, 4000)
+            }
+        }
+
+        override fun onCharacteristicReadRequest(
+            device: BluetoothDevice,
+            requestId: Int,
+            offset: Int,
+            characteristic: BluetoothGattCharacteristic
+        ) {
+            val psm = l2capServer?.psm ?: 0
+            val value = when (characteristic.uuid) {
+                BridgeUuids.DEVICE_INFO_CHAR -> "GW7-Bridge-0.4.0".toByteArray()
+                BridgeUuids.L2CAP_PSM_CHAR -> ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN).putShort(psm.toShort()).array()
+                else -> ByteArray(0)
+            }
+            gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value)
+        }
+
+        override fun onCharacteristicWriteRequest(
+            device: BluetoothDevice,
+            requestId: Int,
+            characteristic: BluetoothGattCharacteristic,
+            preparedWrite: Boolean,
+            responseNeeded: Boolean,
+            offset: Int,
+            value: ByteArray?
+        ) {
+            if (responseNeeded) {
+                gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value)
+            }
+        }
+
+        override fun onDescriptorWriteRequest(
+            device: BluetoothDevice,
+            requestId: Int,
+            descriptor: BluetoothGattDescriptor,
+            preparedWrite: Boolean,
+            responseNeeded: Boolean,
+            offset: Int,
+            value: ByteArray?
+        ) {
+            if (responseNeeded) {
+                gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value)
+            }
+        }
+    }
+
+    private fun connectToIphoneAncs(device: BluetoothDevice) {
+        if (device.bondState != BluetoothDevice.BOND_BONDED) {
+            device.createBond()
+        }
+        clientGatt?.close()
+        clientGatt = device.connectGatt(this, false, gattClientCallback, BluetoothDevice.TRANSPORT_LE)
+    }
+
+    private val gattClientCallback = object : BluetoothGattCallback() {
+        override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+            if (newState == BluetoothProfile.STATE_CONNECTED) {
+                if (!gatt.requestMtu(512)) {
+                    gatt.discoverServices()
+                }
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                synchronized(gattLock) {
+                    gattQueue.clear()
+                    gattBusy = false
+                }
+            }
+        }
+
+        override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+            gatt.discoverServices()
+        }
+
+        override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+            if (status != BluetoothGatt.GATT_SUCCESS) return
+
+            val ancs = gatt.getService(BridgeUuids.ANCS_SERVICE)
+            if (ancs != null) {
+                val ns = ancs.getCharacteristic(BridgeUuids.ANCS_NOTIFICATION_SOURCE)
+                val cp = ancs.getCharacteristic(BridgeUuids.ANCS_CONTROL_POINT)
+                val ds = ancs.getCharacteristic(BridgeUuids.ANCS_DATA_SOURCE)
+                if (ns != null && cp != null && ds != null) {
+                    ancsClient.attachCharacteristics(cp)
+                    enqueueDescWrite(ds)
+                    enqueueDescWrite(ns)
+                }
+            }
+
+            val ams = gatt.getService(BridgeUuids.AMS_SERVICE)
+            if (ams != null) {
+                val rc = ams.getCharacteristic(BridgeUuids.AMS_REMOTE_COMMAND)
+                val eu = ams.getCharacteristic(BridgeUuids.AMS_ENTITY_UPDATE)
+                if (rc != null && eu != null) {
+                    amsClient.attachCharacteristics(rc, eu)
+                }
+            }
+        }
+
+        override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+            synchronized(gattLock) { gattBusy = false }
+            processNextGattOp()
+        }
+
+        override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
+            synchronized(gattLock) { gattBusy = false }
+            processNextGattOp()
+        }
+
+        @Deprecated("Deprecated in API 33")
+        override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+            @Suppress("DEPRECATION")
+            val data = characteristic.value ?: return
+            dispatchCharacteristicChanged(characteristic.uuid, data)
+        }
+
+        override fun onCharacteristicChanged(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            value: ByteArray
+        ) {
+            dispatchCharacteristicChanged(characteristic.uuid, value)
+        }
+    }
+
+    private fun dispatchCharacteristicChanged(uuid: UUID, value: ByteArray) {
+        when (uuid) {
+            BridgeUuids.ANCS_NOTIFICATION_SOURCE, BridgeUuids.ANCS_DATA_SOURCE ->
+                ancsClient.onCharacteristicChanged(uuid, value)
+            BridgeUuids.AMS_ENTITY_UPDATE ->
+                amsClient.onCharacteristicChanged(uuid, value)
+        }
+    }
+
+    private fun enqueueCharWrite(char: BluetoothGattCharacteristic, data: ByteArray) {
+        synchronized(gattLock) {
+            gattQueue.addLast(GattOp.WriteChar(char, data))
+        }
+        processNextGattOp()
+    }
+
+    private fun enqueueDescWrite(char: BluetoothGattCharacteristic) {
+        synchronized(gattLock) {
+            gattQueue.addLast(GattOp.WriteDesc(char))
+        }
+        processNextGattOp()
+    }
+
+    private fun processNextGattOp() {
+        val gatt = clientGatt ?: return
+        val op: GattOp
+        synchronized(gattLock) {
+            if (gattBusy) return
+            op = gattQueue.pollFirst() ?: return
+            gattBusy = true
+        }
+
+        when (op) {
+            is GattOp.WriteChar -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    gatt.writeCharacteristic(op.char, op.data, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
+                } else {
+                    @Suppress("DEPRECATION")
+                    op.char.value = op.data
+                    @Suppress("DEPRECATION")
+                    gatt.writeCharacteristic(op.char)
+                }
+            }
+            is GattOp.WriteDesc -> {
+                gatt.setCharacteristicNotification(op.char, true)
+                val cccd = op.char.getDescriptor(BridgeUuids.CCCD)
+                if (cccd == null) {
+                    synchronized(gattLock) { gattBusy = false }
+                    processNextGattOp()
+                    return
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    gatt.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+                } else {
+                    @Suppress("DEPRECATION")
+                    cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                    @Suppress("DEPRECATION")
+                    gatt.writeDescriptor(cccd)
+                }
+            }
+        }
+    }
+
+    private fun createNotificationChannels() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_SERVICE, "Bridge Connection", NotificationManager.IMPORTANCE_LOW)
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_ANCS, "iPhone Notifications", NotificationManager.IMPORTANCE_HIGH)
+        )
+    }
+
+    private fun buildServiceNotification(text: String): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(this, CHANNEL_SERVICE)
+            .setContentTitle("Bridge Watch")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setContentIntent(openIntent)
+            .setOngoing(true)
+            .build()
+    }
+
+    private fun updateServiceNotification(text: String) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(FG_NOTIFICATION_ID, buildServiceNotification(text))
+    }
+
+    private fun postWearNotification(notif: AncsNotification) {
+        val appMeta = com.bridge.personal.wear.ui.AppRegistry.resolve(notif.appId)
+        val dismissIntent = PendingIntent.getService(
+            this,
+            notif.uid,
+            Intent(this, BridgeForegroundService::class.java).apply {
+                action = ACTION_DISMISS_ANCS
+                putExtra(EXTRA_ANCS_UID, notif.uid)
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val builder = NotificationCompat.Builder(this, CHANNEL_ANCS)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("${appMeta.displayName}: ${notif.title}")
+            .setContentText(notif.message.ifBlank { notif.subtitle })
+            .setColor(appMeta.colorHex)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Dismiss", dismissIntent)
+            .setAutoCancel(true)
+
+        if (notif.hasPositiveAction) {
+            val posIntent = PendingIntent.getService(
+                this,
+                notif.uid + 100000,
+                Intent(this, BridgeForegroundService::class.java).apply {
+                    action = ACTION_POSITIVE_ANCS
+                    putExtra(EXTRA_ANCS_UID, notif.uid)
+                },
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            builder.addAction(android.R.drawable.ic_menu_send, "Action", posIntent)
+        }
+
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(notif.uid, builder.build())
+    }
+}

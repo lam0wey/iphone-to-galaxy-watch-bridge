@@ -1,0 +1,662 @@
+import AudioToolbox
+import Combine
+import CoreBluetooth
+import Foundation
+import UIKit
+import UserNotifications
+
+enum BridgeConnectionStatus: String {
+    case bluetoothOff = "Bluetooth выключен"
+    case scanning = "Поиск Galaxy Watch 7..."
+    case connecting = "Подключение..."
+    case connected = "Подключено"
+    case idle = "Остановлено"
+}
+
+struct BridgeAlarm: Identifiable, Codable, Equatable {
+    var id: String = UUID().uuidString
+    var hour: Int
+    var minute: Int
+    var daysMask: Int = 0
+    var enabled: Bool = true
+    var vibrateOnly: Bool = true
+    var label: String = "Будильник"
+}
+
+struct SentPhotoRecord: Identifiable {
+    let id: String
+    let fileName: String
+    let sizeBytes: Int64
+    var verified: Bool
+    let sentAt: Date
+}
+
+final class BluetoothBridgeManager: NSObject, ObservableObject {
+    @Published private(set) var status: BridgeConnectionStatus = .idle
+    @Published private(set) var watchName: String?
+    @Published private(set) var deviceInfoText: String = "—"
+    @Published private(set) var watchBatteryPercent: Int = -1
+    @Published private(set) var watchIsCharging: Bool = false
+    @Published private(set) var l2capReady: Bool = false
+    @Published private(set) var photoTransferStatus: String = ""
+    @Published private(set) var photoTransferProgress: Double = 0
+    @Published private(set) var logs: [String] = []
+    @Published var alarms: [BridgeAlarm] = []
+    @Published var mutedBundleIds: Set<String> = []
+    @Published private(set) var watchFreeStorageMb: Int = -1
+    @Published private(set) var watchTotalStorageMb: Int = -1
+    @Published private(set) var watchCanWriteSettings: Bool = false
+    @Published private(set) var lastSyncDate: Date?
+    @Published private(set) var latestHeartRateBpm: Int = 0
+    @Published private(set) var recentWorkouts: [IncomingWorkoutRecord] = []
+    @Published private(set) var sentPhotosHistory: [SentPhotoRecord] = []
+
+    let healthKit = HealthKitManager()
+
+    private var centralManager: CBCentralManager!
+    private var connectedPeripheral: CBPeripheral?
+    private var controlCharacteristic: CBCharacteristic?
+    private var psmCharacteristic: CBCharacteristic?
+
+    private var l2capChannel: CBL2CAPChannel?
+    private var incomingBuffer = Data()
+    private let l2capWriteQueue = DispatchQueue(label: "com.bridge.l2cap.write")
+    private let offlinePhotoServer = OfflinePhotoServer()
+    private var notifiedFullCharge = false
+    private var findSoundTimer: Timer?
+    private var cancellables = Set<AnyCancellable>()
+    private var pendingWifiTransferIds: Set<String> = []
+    private var tempPhotoURLs: [String: URL] = [:]
+
+    private let restoreIdentifier = "com.bridge.personal.ios.central"
+    private let alarmsDefaultsKey = "bridge_saved_alarms_v1"
+
+    override init() {
+        super.init()
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        loadAlarms()
+        requestLocalNotificationPermission()
+
+        healthKit.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(onIphoneBatteryChanged),
+            name: UIDevice.batteryLevelDidChangeNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(onIphoneBatteryChanged),
+            name: UIDevice.batteryStateDidChangeNotification,
+            object: nil
+        )
+
+        centralManager = CBCentralManager(
+            delegate: self,
+            queue: .main,
+            options: [
+                CBCentralManagerOptionRestoreIdentifierKey: restoreIdentifier,
+                CBCentralManagerOptionShowPowerAlertKey: true
+            ]
+        )
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        findSoundTimer?.invalidate()
+        offlinePhotoServer.stop()
+    }
+
+    @objc private func onIphoneBatteryChanged() {
+        if l2capReady {
+            sendIphoneBattery()
+        }
+    }
+
+    func startScanning() {
+        guard centralManager.state == .poweredOn else {
+            log("Bluetooth not powered on")
+            return
+        }
+        status = .scanning
+        centralManager.scanForPeripherals(
+            withServices: [BridgeUuids.bridgeService],
+            options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
+        )
+        log("Scanning for Bridge Service...")
+    }
+
+    func sendPing() {
+        guard let peripheral = connectedPeripheral, let char = controlCharacteristic else {
+            log("Ping failed: not connected")
+            return
+        }
+        peripheral.writeValue(Data("PING".utf8), for: char, type: .withResponse)
+        sendIphoneBattery()
+        log("Sent PING & battery")
+    }
+
+    func sendIphoneBattery() {
+        let level = UIDevice.current.batteryLevel
+        let percent = level >= 0 ? Int(level * 100) : -1
+        let charging = UIDevice.current.batteryState == .charging || UIDevice.current.batteryState == .full
+        let payload: [String: Any] = ["percent": percent, "isCharging": charging]
+        sendJsonFrame(type: .batteryStatus, dict: payload)
+    }
+
+    func sendFindWatch(start: Bool) {
+        sendJsonFrame(type: .findDevice, dict: ["action": start ? "start" : "stop"])
+        log(start ? "Find Watch: ON" : "Find Watch: OFF")
+    }
+
+    func sendClipboardToWatch() {
+        let text = UIPasteboard.general.string ?? ""
+        guard !text.isEmpty else {
+            log("Clipboard is empty")
+            return
+        }
+        sendJsonFrame(type: .clipboardSync, dict: [
+            "text": text,
+            "timestampMs": Int64(Date().timeIntervalSince1970 * 1000)
+        ])
+        log("Sent clipboard (\(text.count) chars)")
+    }
+
+    func setMuteRule(bundleId: String, muted: Bool) {
+        if muted {
+            mutedBundleIds.insert(bundleId)
+        } else {
+            mutedBundleIds.remove(bundleId)
+        }
+        sendJsonFrame(type: .muteRule, dict: ["bundleId": bundleId, "muted": muted])
+        log("\(muted ? "Muted" : "Unmuted") \(bundleId)")
+    }
+
+    func requestWatchStatus() {
+        sendJsonFrame(type: .deviceControl, dict: ["action": "getStatus"])
+    }
+
+    func setWatchBrightness(_ value: Int) {
+        sendJsonFrame(type: .deviceControl, dict: ["action": "setBrightness", "value": value])
+    }
+
+    func setWatchScreenTimeout(_ ms: Int) {
+        sendJsonFrame(type: .deviceControl, dict: ["action": "setScreenTimeout", "value": ms])
+    }
+
+    func syncHealthSummaryToWatch() {
+        healthKit.refreshTodaySummary { [weak self] summary in
+            guard let self, let data = try? JSONEncoder().encode(summary) else { return }
+            self.sendFrame(type: .healthSummary, payload: data)
+            self.lastSyncDate = Date()
+            self.log("Sent daily summary to Watch: \(summary.totalSteps) steps")
+        }
+    }
+
+    func addAlarm(hour: Int, minute: Int, daysMask: Int = 0, vibrateOnly: Bool, label: String) {
+        let finalLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        alarms.append(
+            BridgeAlarm(
+                hour: hour,
+                minute: minute,
+                daysMask: daysMask,
+                vibrateOnly: vibrateOnly,
+                label: finalLabel.isEmpty ? "Будильник" : finalLabel
+            )
+        )
+        saveAndSyncAlarms()
+    }
+
+    func toggleAlarm(_ alarm: BridgeAlarm) {
+        guard let idx = alarms.firstIndex(where: { $0.id == alarm.id }) else { return }
+        alarms[idx].enabled.toggle()
+        saveAndSyncAlarms()
+    }
+
+    func deleteAlarms(at offsets: IndexSet) {
+        alarms.remove(atOffsets: offsets)
+        saveAndSyncAlarms()
+    }
+
+    func saveAndSyncAlarms() {
+        if let data = try? JSONEncoder().encode(alarms) {
+            UserDefaults.standard.set(data, forKey: alarmsDefaultsKey)
+            sendFrame(type: .alarmSync, payload: data)
+            log("Synced \(alarms.count) alarms")
+        }
+    }
+
+    private func loadAlarms() {
+        if let data = UserDefaults.standard.data(forKey: alarmsDefaultsKey),
+           let decoded = try? JSONDecoder().decode([BridgeAlarm].self, from: data) {
+            alarms = decoded
+        }
+    }
+
+    // MARK: - Lossless Offline Photo Transfer
+
+    func sendPhotosLossless(_ photos: [PreparedOriginalPhoto], useWifiTurbo: Bool) {
+        guard l2capReady else {
+            photoTransferStatus = "Ошибка: L2CAP не подключён"
+            return
+        }
+        if useWifiTurbo {
+            sendPhotosViaLocalWifi(photos)
+        } else {
+            sendPhotosViaL2cap(photos)
+        }
+    }
+
+    private func sendPhotosViaLocalWifi(_ photos: [PreparedOriginalPhoto]) {
+        var map: [String: URL] = [:]
+        var descriptors: [[String: Any]] = []
+        pendingWifiTransferIds.removeAll()
+        for p in photos {
+            let id = p.transferId.uuidString.lowercased()
+            map[id] = p.fileURL
+            tempPhotoURLs[id] = p.fileURL
+            pendingWifiTransferIds.insert(id)
+            recordSentPhoto(id: id, fileName: p.fileName, sizeBytes: p.sizeBytes)
+            descriptors.append([
+                "transferId": id,
+                "fileName": p.fileName,
+                "mimeType": p.mimeType,
+                "sizeBytes": p.sizeBytes,
+                "sha256": p.sha256
+            ])
+        }
+
+        do {
+            guard let info = try offlinePhotoServer.start(serving: map) else {
+                pendingWifiTransferIds.removeAll()
+                photoTransferStatus = "Нет локального Wi-Fi / Hotspot, отправка по BLE..."
+                sendPhotosViaL2cap(photos)
+                return
+            }
+            sendJsonFrame(type: .wifiTransferInfo, dict: [
+                "url": info.url,
+                "token": info.token,
+                "files": descriptors
+            ])
+            photoTransferStatus = "Турбо Wi-Fi: передача \(photos.count) фото..."
+            log("Started offline HTTP photo server at \(info.url)")
+        } catch {
+            pendingWifiTransferIds.removeAll()
+            photoTransferStatus = "Ошибка Wi-Fi, откат на BLE..."
+            sendPhotosViaL2cap(photos)
+        }
+    }
+
+    private func sendPhotosViaL2cap(_ photos: [PreparedOriginalPhoto]) {
+        for p in photos {
+            let id = p.transferId.uuidString.lowercased()
+            tempPhotoURLs[id] = p.fileURL
+            recordSentPhoto(id: id, fileName: p.fileName, sizeBytes: p.sizeBytes)
+        }
+        l2capWriteQueue.async { [weak self] in
+            guard let self else { return }
+            let chunkSize = 16 * 1024
+            for (idx, photo) in photos.enumerated() {
+                let id = photo.transferId.uuidString.lowercased()
+                DispatchQueue.main.async {
+                    self.photoTransferStatus = "BLE (\(idx + 1)/\(photos.count)): \(photo.fileName)"
+                    self.photoTransferProgress = 0
+                }
+                let meta: [String: Any] = [
+                    "transferId": id,
+                    "fileName": photo.fileName,
+                    "mimeType": photo.mimeType,
+                    "sizeBytes": photo.sizeBytes,
+                    "sha256": photo.sha256
+                ]
+                if let metaData = try? JSONSerialization.data(withJSONObject: meta) {
+                    self.writeL2capSync(L2capFraming.encode(type: .photoMeta, payload: metaData))
+                }
+
+                guard let data = try? Data(contentsOf: photo.fileURL) else { continue }
+                var offset = 0
+                let uuidBytes = withUnsafeBytes(of: photo.transferId.uuid) { Data($0) }
+
+                while offset < data.count {
+                    let end = min(offset + chunkSize, data.count)
+                    var chunkPayload = Data(capacity: 24 + (end - offset))
+                    chunkPayload.append(uuidBytes)
+                    var offsetBE = UInt64(offset).bigEndian
+                    withUnsafeBytes(of: &offsetBE) { chunkPayload.append(contentsOf: $0) }
+                    chunkPayload.append(data.subdata(in: offset..<end))
+
+                    self.writeL2capSync(L2capFraming.encode(type: .photoChunk, payload: chunkPayload))
+                    offset = end
+                    let progress = Double(offset) / Double(max(data.count, 1))
+                    DispatchQueue.main.async {
+                        self.photoTransferProgress = progress
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - L2CAP Transport
+
+    private func sendJsonFrame(type: BridgePacketType, dict: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: dict) else { return }
+        sendFrame(type: type, payload: data)
+    }
+
+    private func sendFrame(type: BridgePacketType, payload: Data) {
+        let encoded = L2capFraming.encode(type: type, payload: payload)
+        l2capWriteQueue.async { [weak self] in
+            self?.writeL2capSync(encoded)
+        }
+    }
+
+    private func writeL2capSync(_ data: Data) {
+        guard let out = l2capChannel?.outputStream else { return }
+        data.withUnsafeBytes { rawBuffer in
+            guard let base = rawBuffer.bindMemory(to: UInt8.self).baseAddress else { return }
+            var writtenTotal = 0
+            var retries = 0
+            while writtenTotal < data.count {
+                let n = out.write(base.advanced(by: writtenTotal), maxLength: data.count - writtenTotal)
+                if n > 0 {
+                    writtenTotal += n
+                    retries = 0
+                } else if n == 0 && out.streamStatus == .open && retries < 2000 {
+                    retries += 1
+                    Thread.sleep(forTimeInterval: 0.005)
+                } else {
+                    break
+                }
+            }
+        }
+    }
+
+    private func handleIncomingFrame(_ frame: BridgeFrame) {
+        switch frame.type {
+        case .batteryStatus:
+            if let obj = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any] {
+                let pct = obj["percent"] as? Int ?? -1
+                let charging = obj["isCharging"] as? Bool ?? false
+                watchBatteryPercent = pct
+                watchIsCharging = charging
+                if pct == 100 && charging && !notifiedFullCharge {
+                    notifiedFullCharge = true
+                    postLocalNotification(title: "Galaxy Watch 7 заряжены", body: "Батарея часов достигла 100%.")
+                } else if pct < 95 {
+                    notifiedFullCharge = false
+                }
+            }
+        case .findDevice:
+            if let obj = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any] {
+                let action = obj["action"] as? String
+                if action == "start" {
+                    startFindIphoneAlert()
+                } else {
+                    stopFindIphoneAlert()
+                }
+            }
+        case .clipboardSync:
+            if let obj = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any],
+               let text = obj["text"] as? String {
+                UIPasteboard.general.string = text
+                log("Clipboard updated from Watch")
+            }
+        case .photoAck:
+            if let obj = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any] {
+                let status = obj["status"] as? String ?? ""
+                let id = (obj["transferId"] as? String ?? "").lowercased()
+                if status == "verified" || status == "error" {
+                    pendingWifiTransferIds.remove(id)
+                    if let tempURL = tempPhotoURLs.removeValue(forKey: id) {
+                        try? FileManager.default.removeItem(at: tempURL)
+                    }
+                    if pendingWifiTransferIds.isEmpty {
+                        offlinePhotoServer.stop()
+                    }
+                }
+                if status == "verified" {
+                    if let idx = sentPhotosHistory.firstIndex(where: { $0.id == id }) {
+                        sentPhotosHistory[idx].verified = true
+                    }
+                    photoTransferStatus = "Фото доставлено (SHA-256 OK)"
+                    photoTransferProgress = 1.0
+                } else if status == "error" {
+                    photoTransferStatus = "Ошибка проверки фото"
+                }
+            }
+        case .alarmAction:
+            if let obj = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any],
+               let action = obj["action"] as? String {
+                log("Watch alarm action: \(action)")
+            }
+        case .healthBatch:
+            struct BatchWrapper: Codable { let samples: [IncomingHealthSample] }
+            if let batch = try? JSONDecoder().decode(BatchWrapper.self, from: frame.payload) {
+                if let latestHr = batch.samples.last(where: { $0.metric == "heart_rate" }) {
+                    latestHeartRateBpm = Int(latestHr.value)
+                }
+                lastSyncDate = Date()
+                healthKit.ingestBatch(batch.samples) { [weak self] ackIds in
+                    self?.sendJsonFrame(type: .healthAck, dict: ["syncIds": ackIds])
+                    self?.syncHealthSummaryToWatch()
+                }
+                log("Synced \(batch.samples.count) health samples")
+            }
+        case .workoutRecord:
+            if let record = try? JSONDecoder().decode(IncomingWorkoutRecord.self, from: frame.payload) {
+                recentWorkouts.insert(record, at: 0)
+                if recentWorkouts.count > 10 { recentWorkouts.removeLast() }
+                lastSyncDate = Date()
+                healthKit.ingestWorkout(record)
+                syncHealthSummaryToWatch()
+                log("Saved workout: \(record.type)")
+            }
+        case .deviceStatus:
+            if let obj = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any] {
+                watchFreeStorageMb = obj["freeStorageMb"] as? Int ?? -1
+                watchTotalStorageMb = obj["totalStorageMb"] as? Int ?? -1
+                watchCanWriteSettings = obj["canWriteSettings"] as? Bool ?? false
+            }
+        default:
+            break
+        }
+    }
+
+    private func startFindIphoneAlert() {
+        findSoundTimer?.invalidate()
+        AudioServicesPlayAlertSound(SystemSoundID(1005))
+        findSoundTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { _ in
+            AudioServicesPlayAlertSound(SystemSoundID(1005))
+        }
+        postLocalNotification(title: "Поиск iPhone", body: "Сигнал запущен с Galaxy Watch 7.")
+    }
+
+    func stopFindIphoneAlert() {
+        findSoundTimer?.invalidate()
+        findSoundTimer = nil
+    }
+
+    private func requestLocalNotificationPermission() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    private func postLocalNotification(title: String, body: String) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(req)
+    }
+
+    private func recordSentPhoto(id: String, fileName: String, sizeBytes: Int64) {
+        let entry = SentPhotoRecord(id: id, fileName: fileName, sizeBytes: sizeBytes, verified: false, sentAt: Date())
+        sentPhotosHistory.insert(entry, at: 0)
+        if sentPhotosHistory.count > 20 { sentPhotosHistory.removeLast() }
+    }
+
+    private func log(_ message: String) {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        let line = "[\(formatter.string(from: Date()))] \(message)"
+        let append = {
+            self.logs.insert(line, at: 0)
+            if self.logs.count > 40 { self.logs.removeLast() }
+        }
+        if Thread.isMainThread {
+            append()
+        } else {
+            DispatchQueue.main.async(execute: append)
+        }
+    }
+}
+
+extension BluetoothBridgeManager: CBCentralManagerDelegate {
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        switch central.state {
+        case .poweredOn:
+            log("Bluetooth powered on")
+            if let restored = connectedPeripheral {
+                restored.delegate = self
+                if restored.state == .connected {
+                    status = .connected
+                    restored.discoverServices([BridgeUuids.bridgeService])
+                } else {
+                    central.connect(restored, options: nil)
+                }
+            } else {
+                startScanning()
+            }
+        case .poweredOff:
+            status = .bluetoothOff
+        default:
+            status = .idle
+        }
+    }
+
+    func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
+        if let peripherals = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral],
+           let first = peripherals.first {
+            connectedPeripheral = first
+            first.delegate = self
+            watchName = first.name ?? "Galaxy Watch 7"
+            log("Restored peripheral from background")
+        }
+    }
+
+    func centralManager(
+        _ central: CBCentralManager,
+        didDiscover peripheral: CBPeripheral,
+        advertisementData: [String: Any],
+        rssi RSSI: NSNumber
+    ) {
+        central.stopScan()
+        connectedPeripheral = peripheral
+        watchName = peripheral.name ?? "Galaxy Watch 7"
+        peripheral.delegate = self
+        status = .connecting
+        central.connect(peripheral, options: [
+            CBConnectPeripheralOptionNotifyOnConnectionKey: true,
+            CBConnectPeripheralOptionNotifyOnDisconnectionKey: true
+        ])
+    }
+
+    func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        status = .connected
+        watchName = peripheral.name ?? "Galaxy Watch 7"
+        log("Connected to \(watchName ?? "Watch")")
+        peripheral.discoverServices([BridgeUuids.bridgeService])
+    }
+
+    func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        controlCharacteristic = nil
+        psmCharacteristic = nil
+        l2capChannel?.inputStream.close()
+        l2capChannel?.outputStream.close()
+        l2capChannel = nil
+        l2capReady = false
+        status = .connecting
+        central.connect(peripheral, options: nil)
+    }
+}
+
+extension BluetoothBridgeManager: CBPeripheralDelegate {
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard error == nil, let services = peripheral.services else { return }
+        for service in services where service.uuid == BridgeUuids.bridgeService {
+            peripheral.discoverCharacteristics(
+                [BridgeUuids.deviceInfoChar, BridgeUuids.controlChar, BridgeUuids.l2capPsmChar],
+                for: service
+            )
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        guard error == nil, let chars = service.characteristics else { return }
+        for char in chars {
+            switch char.uuid {
+            case BridgeUuids.deviceInfoChar:
+                peripheral.readValue(for: char)
+            case BridgeUuids.controlChar:
+                controlCharacteristic = char
+                peripheral.setNotifyValue(true, for: char)
+            case BridgeUuids.l2capPsmChar:
+                psmCharacteristic = char
+                peripheral.readValue(for: char)
+            default:
+                break
+            }
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard error == nil, let data = characteristic.value else { return }
+        if characteristic.uuid == BridgeUuids.deviceInfoChar {
+            deviceInfoText = String(decoding: data, as: UTF8.self)
+        } else if characteristic.uuid == BridgeUuids.l2capPsmChar, data.count >= 2 {
+            let psm = UInt16(data[0]) | (UInt16(data[1]) << 8)
+            if psm > 0 {
+                log("Opening L2CAP channel PSM \(psm)...")
+                peripheral.openL2CAPChannel(CBL2CAPPSM(psm))
+            }
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didOpen channel: CBL2CAPChannel?, error: Error?) {
+        guard error == nil, let channel else {
+            log("L2CAP open failed: \(error?.localizedDescription ?? "unknown")")
+            return
+        }
+        l2capChannel = channel
+        channel.inputStream.delegate = self
+        channel.inputStream.schedule(in: .main, forMode: .default)
+        channel.inputStream.open()
+        channel.outputStream.open()
+        l2capReady = true
+        log("L2CAP channel ready (PSM \(channel.psm))")
+        sendIphoneBattery()
+        saveAndSyncAlarms()
+        requestWatchStatus()
+        syncHealthSummaryToWatch()
+    }
+}
+
+extension BluetoothBridgeManager: StreamDelegate {
+    func stream(_ aStream: Stream, handle eventCode: Stream.Event) {
+        guard eventCode == .hasBytesAvailable, let input = aStream as? InputStream else { return }
+        var temp = [UInt8](repeating: 0, count: 4096)
+        let readCount = input.read(&temp, maxLength: temp.count)
+        if readCount > 0 {
+            incomingBuffer.append(temp, count: readCount)
+            while let frame = L2capFraming.decodeNext(from: &incomingBuffer) {
+                handleIncomingFrame(frame)
+            }
+        }
+    }
+}

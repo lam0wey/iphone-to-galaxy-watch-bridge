@@ -1,0 +1,154 @@
+package com.bridge.personal.wear.ble
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
+enum class ConnectionState {
+    STOPPED,
+    ADVERTISING,
+    CONNECTED
+}
+
+data class BatteryInfo(
+    val percent: Int = -1,
+    val isCharging: Boolean = false
+)
+
+data class AlarmItem(
+    val id: String,
+    val hour: Int,
+    val minute: Int,
+    val daysMask: Int,
+    val enabled: Boolean,
+    val vibrateOnly: Boolean,
+    val label: String
+)
+
+data class PhotoTransferProgress(
+    val transferId: String,
+    val fileName: String,
+    val receivedBytes: Long,
+    val totalBytes: Long,
+    val status: String
+)
+
+data class HealthSummary(
+    val totalSteps: Int = 0,
+    val activeCalories: Int = 0,
+    val distanceMeters: Int = 0,
+    val updatedAtMs: Long = 0L
+)
+
+object BridgeRepository {
+    private val _connectionState = MutableStateFlow(ConnectionState.STOPPED)
+    val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
+
+    private val _connectedDeviceName = MutableStateFlow<String?>(null)
+    val connectedDeviceName: StateFlow<String?> = _connectedDeviceName.asStateFlow()
+
+    private val _notifications = MutableStateFlow<List<AncsNotification>>(emptyList())
+    val notifications: StateFlow<List<AncsNotification>> = _notifications.asStateFlow()
+
+    private val _mediaState = MutableStateFlow(MediaState())
+    val mediaState: StateFlow<MediaState> = _mediaState.asStateFlow()
+
+    private val _iphoneBattery = MutableStateFlow(BatteryInfo())
+    val iphoneBattery: StateFlow<BatteryInfo> = _iphoneBattery.asStateFlow()
+
+    private val _mutedBundleIds = MutableStateFlow<Set<String>>(emptySet())
+    val mutedBundleIds: StateFlow<Set<String>> = _mutedBundleIds.asStateFlow()
+
+    private val _clipboardText = MutableStateFlow<String>("")
+    val clipboardText: StateFlow<String> = _clipboardText.asStateFlow()
+
+    private val _alarms = MutableStateFlow<List<AlarmItem>>(emptyList())
+    val alarms: StateFlow<List<AlarmItem>> = _alarms.asStateFlow()
+
+    private val _photoProgress = MutableStateFlow<PhotoTransferProgress?>(null)
+    val photoProgress: StateFlow<PhotoTransferProgress?> = _photoProgress.asStateFlow()
+
+    private val _isFindingWatch = MutableStateFlow(false)
+    val isFindingWatch: StateFlow<Boolean> = _isFindingWatch.asStateFlow()
+
+    private val _latestHeartRate = MutableStateFlow(0)
+    val latestHeartRate: StateFlow<Int> = _latestHeartRate.asStateFlow()
+
+    private val _latestSpO2 = MutableStateFlow(0)
+    val latestSpO2: StateFlow<Int> = _latestSpO2.asStateFlow()
+
+    private val _healthSummary = MutableStateFlow(HealthSummary())
+    val healthSummary: StateFlow<HealthSummary> = _healthSummary.asStateFlow()
+
+    private val _isWorkoutActive = MutableStateFlow(false)
+    val isWorkoutActive: StateFlow<Boolean> = _isWorkoutActive.asStateFlow()
+
+    private val _activeWorkoutType = MutableStateFlow<String?>(null)
+    val activeWorkoutType: StateFlow<String?> = _activeWorkoutType.asStateFlow()
+
+    fun setConnectionState(state: ConnectionState, deviceName: String? = null) {
+        _connectionState.value = state
+        _connectedDeviceName.value = deviceName
+    }
+
+    fun addOrUpdateNotification(notification: AncsNotification) {
+        _notifications.update { list ->
+            val filtered = list.filterNot { it.uid == notification.uid }
+            (listOf(notification) + filtered).take(50)
+        }
+    }
+
+    fun removeNotification(uid: Int) {
+        _notifications.update { list -> list.filterNot { it.uid == uid } }
+    }
+
+    fun updateMedia(transform: (MediaState) -> MediaState) {
+        _mediaState.update(transform)
+    }
+
+    fun setIphoneBattery(info: BatteryInfo) {
+        _iphoneBattery.value = info
+    }
+
+    fun setMuteRule(bundleId: String, muted: Boolean) {
+        _mutedBundleIds.update { current ->
+            if (muted) current + bundleId else current - bundleId
+        }
+    }
+
+    fun isMuted(bundleId: String): Boolean = _mutedBundleIds.value.contains(bundleId)
+
+    fun setClipboardText(text: String) {
+        _clipboardText.value = text
+    }
+
+    fun setAlarms(list: List<AlarmItem>) {
+        _alarms.value = list
+    }
+
+    fun setPhotoProgress(progress: PhotoTransferProgress?) {
+        _photoProgress.value = progress
+    }
+
+    fun setFindingWatch(active: Boolean) {
+        _isFindingWatch.value = active
+    }
+
+    fun setLatestHeartRate(bpm: Int) {
+        _latestHeartRate.value = bpm
+    }
+
+    fun setLatestSpO2(percent: Int) {
+        _latestSpO2.value = percent
+    }
+
+    fun setHealthSummary(summary: HealthSummary) {
+        _healthSummary.value = summary
+    }
+
+    fun setWorkoutActive(active: Boolean, type: String?) {
+        _isWorkoutActive.value = active
+        _activeWorkoutType.value = type
+    }
+}

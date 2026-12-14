@@ -1,0 +1,21 @@
+name: BridgeApp
+options:
+  bundleIdPrefix: com.bridge.personal
+  deploymentTarget:
+    iOS: "16.0"
+
+targets:
+  BridgeApp:
+    type: application
+    platform: iOS
+    sources:
+      - path: BridgeApp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.bridge.personal.ios
+        INFOPLIST_FILE: BridgeApp/Info.plist
+        CODE_SIGN_ENTITLEMENTS: BridgeApp/BridgeApp.entitlements
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.9"
+        TARGETED_DEVICE_FAMILY: "1"

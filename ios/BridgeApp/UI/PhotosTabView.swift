@@ -1,0 +1,158 @@
+import PhotosUI
+import SwiftUI
+
+struct PhotosTabView: View {
+    @ObservedObject var bridge: BluetoothBridgeManager
+    @State private var selectedPhotoItems: [PhotosPickerItem] = []
+    @State private var useWifiTurbo = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    transportCard
+                    pickerCard
+                    if !bridge.photoTransferStatus.isEmpty {
+                        progressCard
+                    }
+                    if !bridge.sentPhotosHistory.isEmpty {
+                        historyCard
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 96)
+            }
+            .scrollContentBackground(.hidden)
+            .navigationTitle("Фото")
+        }
+    }
+
+    private var transportCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Офлайн-передача оригиналов")
+                    .font(.headline)
+                Spacer()
+                if bridge.watchFreeStorageMb >= 0 {
+                    Text("\(bridge.watchFreeStorageMb) МБ своб.")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Picker("Транспорт", selection: $useWifiTurbo) {
+                Text("Bluetooth (L2CAP)").tag(false)
+                Text("Wi-Fi Турбо (Hotspot)").tag(true)
+            }
+            .pickerStyle(.segmented)
+
+            Text(
+                useWifiTurbo
+                    ? "Включите «Режим модема» на iPhone (интернет не нужен). Оригиналы сохраняются в стандартную Галерею часов со скоростью 5–20 МБ/с."
+                    : "Прямая передача байт-в-байт по Bluetooth L2CAP без интернета. Фото сохраняются в Bridge и в стандартную Галерею Galaxy Watch 7."
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        .padding(18)
+        .liquidGlass(cornerRadius: 24)
+    }
+
+    private var pickerCard: some View {
+        VStack(spacing: 12) {
+            PhotosPicker(
+                selection: $selectedPhotoItems,
+                maxSelectionCount: 10,
+                matching: .images
+            ) {
+                HStack {
+                    Image(systemName: "photo.on.rectangle.angled")
+                        .font(.title3)
+                    Text("Выбрать оригиналы фото (до 10)")
+                        .font(.headline)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .foregroundStyle(.white)
+                .background(
+                    bridge.l2capReady ? Color.blue.opacity(0.85) : Color.gray.opacity(0.6),
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.35), lineWidth: 0.8)
+                }
+            }
+            .disabled(!bridge.l2capReady)
+            .onChange(of: selectedPhotoItems) { newItems in
+                guard !newItems.isEmpty else { return }
+                Task {
+                    var prepared: [PreparedOriginalPhoto] = []
+                    for item in newItems {
+                        if let p = try? await PhotoExportHelper.exportOriginal(from: item) {
+                            prepared.append(p)
+                        }
+                    }
+                    if !prepared.isEmpty {
+                        bridge.sendPhotosLossless(prepared, useWifiTurbo: useWifiTurbo)
+                    }
+                    selectedPhotoItems = []
+                }
+            }
+
+            if !bridge.l2capReady {
+                Text("Подключитесь к Galaxy Watch 7 для отправки фото")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(18)
+        .liquidGlass(cornerRadius: 24)
+    }
+
+    private var progressCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Image(systemName: bridge.photoTransferProgress >= 1.0 ? "checkmark.seal.fill" : "arrow.up.circle.fill")
+                    .foregroundStyle(bridge.photoTransferProgress >= 1.0 ? .green : .blue)
+                Text(bridge.photoTransferStatus)
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                Text("\(Int(bridge.photoTransferProgress * 100))%")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            ProgressView(value: bridge.photoTransferProgress)
+                .tint(bridge.photoTransferProgress >= 1.0 ? .green : .blue)
+        }
+        .padding(18)
+        .liquidGlass(cornerRadius: 24)
+    }
+
+    private var historyCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("История отправки")
+                .font(.headline)
+
+            ForEach(bridge.sentPhotosHistory) { item in
+                Divider().overlay(Color.white.opacity(0.12))
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.fileName)
+                            .font(.subheadline.weight(.medium))
+                        let mb = Double(item.sizeBytes) / (1024.0 * 1024.0)
+                        Text(String(format: "%.2f МБ", mb))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: item.verified ? "checkmark.seal.fill" : "clock")
+                        .foregroundStyle(item.verified ? .green : .secondary)
+                }
+            }
+        }
+        .padding(18)
+        .liquidGlass(cornerRadius: 24)
+    }
+}

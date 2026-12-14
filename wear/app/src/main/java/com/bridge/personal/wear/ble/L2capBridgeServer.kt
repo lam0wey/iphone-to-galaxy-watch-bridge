@@ -1,0 +1,113 @@
+package com.bridge.personal.wear.ble
+
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothServerSocket
+import android.bluetooth.BluetoothSocket
+import android.util.Log
+import java.io.IOException
+import java.util.concurrent.Executors
+
+/**
+ * BLE L2CAP CoC server on Wear OS 5.
+ * Exposes a dynamic PSM that iPhone reads via L2CAP_PSM_CHAR and connects with CBL2CAPChannel.
+ */
+@SuppressLint("MissingPermission")
+class L2capBridgeServer(
+    private val adapter: BluetoothAdapter,
+    private val onFrameReceived: (BridgeFrame) -> Unit,
+    private val onClientConnected: () -> Unit,
+    private val onClientDisconnected: () -> Unit
+) {
+    companion object {
+        private const val TAG = "L2capBridgeServer"
+    }
+
+    private var serverSocket: BluetoothServerSocket? = null
+    @Volatile
+    private var activeSocket: BluetoothSocket? = null
+    private val acceptExecutor = Executors.newSingleThreadExecutor()
+    private val writeExecutor = Executors.newSingleThreadExecutor()
+
+    @Volatile
+    var psm: Int = 0
+        private set
+
+    @Volatile
+    private var running = false
+
+    fun start(): Int {
+        if (running) return psm
+        serverSocket = adapter.listenUsingInsecureL2capChannel()
+        psm = serverSocket?.psm ?: 0
+        running = true
+        Log.i(TAG, "Listening on L2CAP PSM: $psm")
+
+        acceptExecutor.execute {
+            while (running) {
+                var socket: BluetoothSocket? = null
+                try {
+                    socket = serverSocket?.accept() ?: break
+                    Log.i(TAG, "L2CAP client connected")
+                    activeSocket?.close()
+                    activeSocket = socket
+                    onClientConnected()
+                    readLoop(socket)
+                } catch (e: IOException) {
+                    if (running) Log.w(TAG, "L2CAP accept/read error: ${e.message}")
+                } finally {
+                    try {
+                        socket?.close()
+                    } catch (_: Exception) {
+                    }
+                    if (activeSocket === socket) {
+                        activeSocket = null
+                    }
+                    onClientDisconnected()
+                }
+            }
+        }
+        return psm
+    }
+
+    fun send(type: Byte, payload: ByteArray): Boolean {
+        val socket = activeSocket ?: return false
+        return try {
+            writeExecutor.execute {
+                try {
+                    L2capFraming.writeFrame(socket.outputStream, type, payload)
+                } catch (e: IOException) {
+                    Log.w(TAG, "L2CAP write error: ${e.message}")
+                }
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun stop() {
+        running = false
+        try {
+            activeSocket?.close()
+        } catch (_: Exception) {
+        }
+        try {
+            serverSocket?.close()
+        } catch (_: Exception) {
+        }
+        activeSocket = null
+        serverSocket = null
+        psm = 0
+        acceptExecutor.shutdownNow()
+        writeExecutor.shutdownNow()
+    }
+
+    private fun readLoop(socket: BluetoothSocket) {
+        val input = socket.inputStream
+        while (running && socket.isConnected) {
+            val frame = L2capFraming.readFrame(input)
+            onFrameReceived(frame)
+        }
+    }
+}

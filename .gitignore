@@ -1,0 +1,15 @@
+.gradle/
+build/
+**/build/
+.idea/
+*.iml
+local.properties
+.DS_Store
+ios/*.xcodeproj/
+ios/DerivedData/
+*.ipa
+*.apk
+*.aab
+*.keystore
+*.jks
+neontxt.txt
