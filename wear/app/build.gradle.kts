@@ -54,4 +54,5 @@ dependencies {
 
     // Health Services for Wear OS (Phase 3)
     implementation("androidx.health:health-services-client:1.1.0-alpha03")
+    implementation("com.google.guava:guava:32.1.3-android")
 }
