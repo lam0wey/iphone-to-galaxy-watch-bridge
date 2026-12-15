@@ -30,6 +30,7 @@ struct DailyHealthSummary: Codable {
 /// HKMetadataKeySyncIdentifier deduplication, and an encrypted-when-locked pending buffer.
 final class HealthKitManager: ObservableObject {
     @Published private(set) var isAuthorized = false
+    @Published private(set) var authErrorMessage: String?
     @Published private(set) var todaySummary = DailyHealthSummary(
         totalSteps: 0,
         activeCalories: 0,
@@ -82,7 +83,12 @@ final class HealthKitManager: ObservableObject {
     }
 
     func requestAuthorization() {
-        guard HKHealthStore.isHealthDataAvailable() else { return }
+        guard HKHealthStore.isHealthDataAvailable() else {
+            DispatchQueue.main.async {
+                self.authErrorMessage = "HealthKit недоступен на этом устройстве"
+            }
+            return
+        }
 
         let typesToShare: Set<HKSampleType> = [
             HKQuantityType(.stepCount),
@@ -101,9 +107,14 @@ final class HealthKitManager: ObservableObject {
             HKQuantityType(.heartRate)
         ]
 
-        store.requestAuthorization(toShare: typesToShare, read: typesToRead) { [weak self] ok, _ in
+        store.requestAuthorization(toShare: typesToShare, read: typesToRead) { [weak self] ok, error in
             DispatchQueue.main.async {
                 self?.isAuthorized = ok
+                if let error {
+                    self?.authErrorMessage = error.localizedDescription
+                } else {
+                    self?.authErrorMessage = nil
+                }
                 if ok {
                     self?.flushPendingBuffer()
                     self?.refreshTodaySummary(completion: nil)

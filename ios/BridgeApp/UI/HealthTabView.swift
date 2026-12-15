@@ -94,6 +94,18 @@ struct HealthTabView: View {
             .buttonStyle(.borderedProminent)
             .tint(bridge.healthKit.isAuthorized ? .green : .red)
 
+            if let err = bridge.healthKit.authErrorMessage {
+                Text("Ошибка HealthKit: \(err)")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                Button("Открыть Настройки iPhone") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                }
+                .font(.caption.weight(.semibold))
+            }
+
             Button {
                 bridge.syncHealthSummaryToWatch()
             } label: {
