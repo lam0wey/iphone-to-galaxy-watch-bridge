@@ -124,6 +124,19 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
             log("Bluetooth not powered on")
             return
         }
+        let alreadyConnected = centralManager.retrieveConnectedPeripherals(withServices: [BridgeUuids.bridgeService])
+        if let existing = alreadyConnected.first {
+            connectedPeripheral = existing
+            watchName = existing.name ?? "Galaxy Watch 7"
+            existing.delegate = self
+            status = .connecting
+            centralManager.connect(existing, options: [
+                CBConnectPeripheralOptionNotifyOnConnectionKey: true,
+                CBConnectPeripheralOptionNotifyOnDisconnectionKey: true
+            ])
+            log("Connecting to already-connected Watch...")
+            return
+        }
         status = .scanning
         centralManager.scanForPeripherals(
             withServices: [BridgeUuids.bridgeService],
