@@ -26,10 +26,11 @@ struct DailyHealthSummary: Codable {
     let updatedAtMs: Int64
 }
 
-/// Manages Apple Health (HealthKit) read/write with HKDevice attribution,
-/// HKMetadataKeySyncIdentifier deduplication, and an encrypted-when-locked pending buffer.
+/// Manages health metrics with a built-in local persistent store (works on free Apple IDs
+/// without HealthKit entitlement) and optional Apple Health (HealthKit) sync when authorized.
 final class HealthKitManager: ObservableObject {
     @Published private(set) var isAuthorized = false
+    @Published private(set) var usingLocalFallback = true
     @Published private(set) var authErrorMessage: String?
     @Published private(set) var todaySummary = DailyHealthSummary(
         totalSteps: 0,
@@ -54,15 +55,22 @@ final class HealthKitManager: ObservableObject {
 
     private var pendingSamples: [IncomingHealthSample] = []
     private var pendingWorkouts: [IncomingWorkoutRecord] = []
+    private var localSamples: [String: IncomingHealthSample] = [:]
+    private var localWorkouts: [String: IncomingWorkoutRecord] = [:]
 
-    private var bufferURL: URL {
+    private var appSupportDir: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("health_pending_buffer.json")
+        return dir
     }
 
+    private var bufferURL: URL { appSupportDir.appendingPathComponent("health_pending_buffer.json") }
+    private var localStoreURL: URL { appSupportDir.appendingPathComponent("local_health_store.json") }
+
     init() {
+        loadLocalStore()
         loadPendingBuffer()
+        refreshTodaySummary(completion: nil)
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(onProtectedDataAvailable),
@@ -110,6 +118,7 @@ final class HealthKitManager: ObservableObject {
         store.requestAuthorization(toShare: typesToShare, read: typesToRead) { [weak self] ok, error in
             DispatchQueue.main.async {
                 self?.isAuthorized = ok
+                self?.usingLocalFallback = !ok
                 if let error {
                     self?.authErrorMessage = error.localizedDescription
                 } else {
@@ -124,24 +133,35 @@ final class HealthKitManager: ObservableObject {
     }
 
     func ingestBatch(_ samples: [IncomingHealthSample], ackHandler: @escaping ([String]) -> Void) {
+        bufferQueue.async {
+            for s in samples {
+                self.localSamples[s.syncId] = s
+            }
+            self.pruneAndSaveLocalStoreLocked()
+            let local = self.computeLocalSummaryLocked()
+            DispatchQueue.main.async {
+                self.todaySummary = local
+            }
+        }
+
+        // Always ACK watch so its SQLite queue drains cleanly
+        ackHandler(samples.map(\.syncId))
+
+        guard isAuthorized else { return }
+
         if !isProtectedDataAvailableSync() {
             bufferQueue.async {
                 self.pendingSamples.append(contentsOf: samples)
                 self.savePendingBufferLocked()
             }
-            ackHandler(samples.map(\.syncId))
             return
         }
 
         let hkObjects = samples.compactMap { buildSample($0) }
-        guard !hkObjects.isEmpty else {
-            ackHandler(samples.map(\.syncId))
-            return
-        }
+        guard !hkObjects.isEmpty else { return }
 
         store.save(hkObjects) { [weak self] success, _ in
             if success {
-                ackHandler(samples.map(\.syncId))
                 self?.refreshTodaySummary(completion: nil)
             } else {
                 self?.bufferQueue.async {
@@ -153,6 +173,17 @@ final class HealthKitManager: ObservableObject {
     }
 
     func ingestWorkout(_ record: IncomingWorkoutRecord) {
+        bufferQueue.async {
+            self.localWorkouts[record.syncId] = record
+            self.pruneAndSaveLocalStoreLocked()
+            let local = self.computeLocalSummaryLocked()
+            DispatchQueue.main.async {
+                self.todaySummary = local
+            }
+        }
+
+        guard isAuthorized else { return }
+
         if !isProtectedDataAvailableSync() {
             bufferQueue.async {
                 self.pendingWorkouts.append(record)
@@ -215,6 +246,15 @@ final class HealthKitManager: ObservableObject {
     }
 
     func refreshTodaySummary(completion: ((DailyHealthSummary) -> Void)?) {
+        let local = bufferQueue.sync { computeLocalSummaryLocked() }
+        guard isAuthorized else {
+            DispatchQueue.main.async {
+                self.todaySummary = local
+                completion?(local)
+            }
+            return
+        }
+
         let startOfDay = Calendar.current.startOfDay(for: Date())
         let predicate = HKQuery.predicateForSamples(withStart: startOfDay, end: Date(), options: .strictStartDate)
 
@@ -243,9 +283,9 @@ final class HealthKitManager: ObservableObject {
 
         group.notify(queue: .main) {
             let summary = DailyHealthSummary(
-                totalSteps: steps,
-                activeCalories: cals,
-                distanceMeters: dist,
+                totalSteps: max(steps, local.totalSteps),
+                activeCalories: max(cals, local.activeCalories),
+                distanceMeters: max(dist, local.distanceMeters),
                 updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000)
             )
             self.todaySummary = summary
@@ -352,7 +392,7 @@ final class HealthKitManager: ObservableObject {
     }
 
     private func flushPendingBuffer() {
-        guard isProtectedDataAvailableSync() else { return }
+        guard isAuthorized, isProtectedDataAvailableSync() else { return }
         bufferQueue.async {
             let samplesCopy = self.pendingSamples
             let workoutsCopy = self.pendingWorkouts
@@ -391,6 +431,47 @@ final class HealthKitManager: ObservableObject {
             pendingSamples = payload.samples
             pendingWorkouts = payload.workouts
             pendingBufferCount = pendingSamples.count + pendingWorkouts.count
+        }
+    }
+
+    private func computeLocalSummaryLocked() -> DailyHealthSummary {
+        let startOfDayMs = Int64(Calendar.current.startOfDay(for: Date()).timeIntervalSince1970 * 1000)
+        var steps = 0.0
+        var cals = 0.0
+        var dist = 0.0
+
+        for s in localSamples.values where s.startMs >= startOfDayMs {
+            switch s.metric {
+            case "steps": steps += s.value
+            case "calories": cals += s.value
+            case "distance": dist += s.value
+            default: break
+            }
+        }
+        return DailyHealthSummary(
+            totalSteps: Int(steps),
+            activeCalories: Int(cals),
+            distanceMeters: Int(dist),
+            updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000)
+        )
+    }
+
+    private func pruneAndSaveLocalStoreLocked() {
+        let cutoffMs = Int64(Date().addingTimeInterval(-7 * 86400).timeIntervalSince1970 * 1000)
+        localSamples = localSamples.filter { $0.value.startMs >= cutoffMs }
+        localWorkouts = localWorkouts.filter { $0.value.startMs >= cutoffMs }
+        let payload = BufferPayload(samples: Array(localSamples.values), workouts: Array(localWorkouts.values))
+        if let data = try? JSONEncoder().encode(payload) {
+            try? data.write(to: localStoreURL, options: .completeFileProtectionUntilFirstUserAuthentication)
+        }
+    }
+
+    private func loadLocalStore() {
+        bufferQueue.sync {
+            guard let data = try? Data(contentsOf: localStoreURL),
+                  let payload = try? JSONDecoder().decode(BufferPayload.self, from: data) else { return }
+            localSamples = Dictionary(uniqueKeysWithValues: payload.samples.map { ($0.syncId, $0) })
+            localWorkouts = Dictionary(uniqueKeysWithValues: payload.workouts.map { ($0.syncId, $0) })
         }
     }
 }

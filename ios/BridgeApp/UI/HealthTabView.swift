@@ -77,33 +77,34 @@ struct HealthTabView: View {
 
     private var syncCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Apple Health (HealthKit)")
+            Text("Хранилище и Apple Health")
                 .font(.headline)
 
-            Button {
-                bridge.healthKit.requestAuthorization()
-            } label: {
-                Label(
-                    bridge.healthKit.isAuthorized ? "Доступ к Apple Health разрешён" : "Разрешить доступ к Apple Health",
-                    systemImage: bridge.healthKit.isAuthorized ? "checkmark.shield.fill" : "heart.text.square.fill"
-                )
-                .font(.subheadline.weight(.semibold))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
+            if bridge.healthKit.isAuthorized {
+                Label("Синхронизация с Apple Health активна", systemImage: "checkmark.shield.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.green)
+            } else {
+                Text("Локальный режим активен: шаги, пульс, калории и тренировки с Galaxy Watch 7 сохраняются внутри Bridge Personal. Для записи в родной Apple Health требуется сертификат с правом HealthKit.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Button {
+                    bridge.healthKit.requestAuthorization()
+                } label: {
+                    Label("Подключить Apple Health", systemImage: "heart.text.square.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.bordered)
+                .tint(.red)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(bridge.healthKit.isAuthorized ? .green : .red)
 
             if let err = bridge.healthKit.authErrorMessage {
-                Text("Ошибка HealthKit: \(err)")
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                Button("Открыть Настройки iPhone") {
-                    if let url = URL(string: UIApplication.openSettingsURLString) {
-                        UIApplication.shared.open(url)
-                    }
-                }
-                .font(.caption.weight(.semibold))
+                Text("HealthKit: \(err)")
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
             }
 
             Button {
