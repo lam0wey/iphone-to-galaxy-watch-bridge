@@ -161,6 +161,10 @@ struct ControlTabView: View {
                 .buttonStyle(.bordered)
                 .disabled(bridge.status != .connected)
                 Spacer()
+                Button("Сбросить BLE", role: .destructive) {
+                    bridge.resetConnection()
+                }
+                .buttonStyle(.bordered)
             }
 
             Button("Остановить звонок поиска iPhone") {

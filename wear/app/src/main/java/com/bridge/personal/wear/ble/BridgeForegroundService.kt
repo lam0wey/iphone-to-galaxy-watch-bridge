@@ -104,6 +104,15 @@ class BridgeForegroundService : Service() {
     private lateinit var healthManager: WearHealthManager
 
     private var findWatchRingtone: Ringtone? = null
+    private var ancsRetryCount = 0
+    private val advertisingWatchdog = object : Runnable {
+        override fun run() {
+            if (connectedIphone == null && activeInstance != null) {
+                restartAdvertising()
+                mainHandler.postDelayed(this, 15_000)
+            }
+        }
+    }
     private val antiLostRunnable = Runnable {
         if (connectedIphone == null) {
             triggerShortVibration(longArrayOf(0, 250, 120, 250))
@@ -122,6 +131,7 @@ class BridgeForegroundService : Service() {
             val bondState = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_NONE)
             if (bondState == BluetoothDevice.BOND_BONDED && device?.address == connectedIphone?.address) {
                 Log.i(TAG, "Bonded with iPhone, re-discovering ANCS/AMS services")
+                ancsRetryCount = 0
                 clientGatt?.discoverServices()
             }
         }
@@ -218,6 +228,7 @@ class BridgeForegroundService : Service() {
     override fun onDestroy() {
         activeInstance = null
         mainHandler.removeCallbacks(antiLostRunnable)
+        mainHandler.removeCallbacks(advertisingWatchdog)
         try { unregisterReceiver(bondStateReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(batteryReceiver) } catch (_: Exception) {}
         stopFindWatch()
@@ -438,8 +449,9 @@ class BridgeForegroundService : Service() {
             .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
             .build()
 
+        // Keep main packet <= 31 bytes (Flags 3B + 128-bit UUID 18B = 21B; device name would exceed 31B)
         val data = AdvertiseData.Builder()
-            .setIncludeDeviceName(true)
+            .setIncludeDeviceName(false)
             .addServiceUuid(ParcelUuid(BridgeUuids.BRIDGE_SERVICE))
             .build()
 
@@ -449,6 +461,13 @@ class BridgeForegroundService : Service() {
 
         advertiser?.startAdvertising(settings, data, scanResponse, advertiseCallback)
         BridgeRepository.setConnectionState(ConnectionState.ADVERTISING)
+        mainHandler.removeCallbacks(advertisingWatchdog)
+        mainHandler.postDelayed(advertisingWatchdog, 15_000)
+    }
+
+    private fun restartAdvertising() {
+        stopAdvertising()
+        startAdvertising()
     }
 
     private fun stopAdvertising() {
@@ -464,7 +483,12 @@ class BridgeForegroundService : Service() {
         }
 
         override fun onStartFailure(errorCode: Int) {
-            Log.e(TAG, "Advertising failed: $errorCode")
+            Log.e(TAG, "Advertising failed: $errorCode, retrying in 2s")
+            mainHandler.postDelayed({
+                if (connectedIphone == null && activeInstance != null) {
+                    startAdvertising()
+                }
+            }, 2000)
         }
     }
 
@@ -472,7 +496,9 @@ class BridgeForegroundService : Service() {
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 mainHandler.removeCallbacks(antiLostRunnable)
+                mainHandler.removeCallbacks(advertisingWatchdog)
                 connectedIphone = device
+                ancsRetryCount = 0
                 BridgeRepository.setConnectionState(ConnectionState.CONNECTED, device.name ?: "iPhone")
                 updateServiceNotification("Connected: ${device.name ?: "iPhone"}")
                 connectToIphoneAncs(device)
@@ -487,6 +513,7 @@ class BridgeForegroundService : Service() {
                 }
                 BridgeRepository.setConnectionState(ConnectionState.ADVERTISING)
                 updateServiceNotification("Waiting for iPhone...")
+                restartAdvertising()
                 mainHandler.postDelayed(antiLostRunnable, 4000)
             }
         }
@@ -588,7 +615,13 @@ class BridgeForegroundService : Service() {
 
         override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
             synchronized(gattLock) { gattBusy = false }
-            processNextGattOp()
+            if (status != BluetoothGatt.GATT_SUCCESS && ancsRetryCount < 3) {
+                ancsRetryCount++
+                Log.w(TAG, "Descriptor write failed (status=$status), retrying ANCS discovery ($ancsRetryCount/3)")
+                mainHandler.postDelayed({ gatt.discoverServices() }, 2000)
+            } else {
+                processNextGattOp()
+            }
         }
 
         override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {

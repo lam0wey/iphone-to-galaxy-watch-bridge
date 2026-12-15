@@ -67,9 +67,11 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var pendingWifiTransferIds: Set<String> = []
     private var tempPhotoURLs: [String: URL] = [:]
+    private var l2capRetryCount = 0
 
     private let restoreIdentifier = "com.bridge.personal.ios.central"
     private let alarmsDefaultsKey = "bridge_saved_alarms_v1"
+    private let lastWatchUuidKey = "bridge_last_watch_uuid"
 
     override init() {
         super.init()
@@ -124,6 +126,13 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
             log("Bluetooth not powered on")
             return
         }
+        if let current = connectedPeripheral, current.state == .connected {
+            status = .connected
+            current.delegate = self
+            current.discoverServices([BridgeUuids.bridgeService])
+            log("Re-discovering services on connected Watch...")
+            return
+        }
         let alreadyConnected = centralManager.retrieveConnectedPeripherals(withServices: [BridgeUuids.bridgeService])
         if let existing = alreadyConnected.first {
             connectedPeripheral = existing
@@ -137,12 +146,43 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
             log("Connecting to already-connected Watch...")
             return
         }
-        status = .scanning
+        if let uuidStr = UserDefaults.standard.string(forKey: lastWatchUuidKey),
+           let savedUuid = UUID(uuidString: uuidStr),
+           let known = centralManager.retrievePeripherals(withIdentifiers: [savedUuid]).first {
+            connectedPeripheral = known
+            known.delegate = self
+            status = .connecting
+            centralManager.connect(known, options: [
+                CBConnectPeripheralOptionNotifyOnConnectionKey: true,
+                CBConnectPeripheralOptionNotifyOnDisconnectionKey: true
+            ])
+            log("Reconnecting to saved Watch UUID...")
+        } else {
+            status = .scanning
+        }
         centralManager.scanForPeripherals(
             withServices: [BridgeUuids.bridgeService],
             options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
         )
         log("Scanning for Bridge Service...")
+    }
+
+    func resetConnection() {
+        centralManager.stopScan()
+        if let p = connectedPeripheral {
+            centralManager.cancelPeripheralConnection(p)
+        }
+        connectedPeripheral = nil
+        controlCharacteristic = nil
+        psmCharacteristic = nil
+        l2capChannel?.inputStream.close()
+        l2capChannel?.outputStream.close()
+        l2capChannel = nil
+        l2capReady = false
+        l2capRetryCount = 0
+        UserDefaults.standard.removeObject(forKey: lastWatchUuidKey)
+        log("Connection reset; starting fresh scan")
+        startScanning()
     }
 
     func sendPing() {
@@ -582,6 +622,8 @@ extension BluetoothBridgeManager: CBCentralManagerDelegate {
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         status = .connected
+        l2capRetryCount = 0
+        UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: lastWatchUuidKey)
         watchName = peripheral.name ?? "Galaxy Watch 7"
         log("Connected to \(watchName ?? "Watch")")
         peripheral.discoverServices([BridgeUuids.bridgeService])
@@ -644,8 +686,17 @@ extension BluetoothBridgeManager: CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral, didOpen channel: CBL2CAPChannel?, error: Error?) {
         guard error == nil, let channel else {
             log("L2CAP open failed: \(error?.localizedDescription ?? "unknown")")
+            if peripheral.state == .connected, l2capRetryCount < 3, let psmChar = psmCharacteristic {
+                l2capRetryCount += 1
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                    if peripheral.state == .connected {
+                        peripheral.readValue(for: psmChar)
+                    }
+                }
+            }
             return
         }
+        l2capRetryCount = 0
         l2capChannel = channel
         channel.inputStream.delegate = self
         channel.inputStream.schedule(in: .main, forMode: .default)
