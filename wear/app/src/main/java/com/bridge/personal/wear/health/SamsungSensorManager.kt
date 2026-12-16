@@ -66,8 +66,14 @@ class SamsungSensorManager(
     private val mainHandler = Handler(Looper.getMainLooper())
     private var countdownToken = 0
     private var latestSweatMl: Float = 0f
+    private var workoutSweatTracker: HealthTracker? = null
+    private var workoutSweatMl: Float = 0f
+    private var workoutSweatType: String = "running"
     private val sleepTrackers = mutableListOf<HealthTracker>()
     private var sleepStartMs: Long = 0L
+    var isAutoSleepSession: Boolean = false
+        private set
+    var autoSleepDismissedTonight: Boolean = false
     private var lastEmittedStatusKey: String = ""
     private var lastEmittedProgress: Int = -1
 
@@ -223,7 +229,8 @@ class SamsungSensorManager(
 
     fun disconnect() {
         stopActiveMeasurement()
-        if (_isSleepTracking.value) stopSleepTracking()
+        stopWorkoutSweatLoss()
+        if (_isSleepTracking.value) stopSleepTracking(manual = false)
         runCatching { trackingService?.disconnectService() }
         trackingService = null
         isServiceConnected = false
@@ -698,14 +705,15 @@ class SamsungSensorManager(
     }
 
     fun toggleSleepTracking() {
-        if (_isSleepTracking.value) stopSleepTracking() else startSleepTracking()
+        if (_isSleepTracking.value) stopSleepTracking(manual = true) else startSleepTracking(auto = false)
     }
 
-    private fun startSleepTracking() {
+    fun startSleepTracking(auto: Boolean = false) {
         ensureConnected {
             if (_isSleepTracking.value) return@ensureConnected
             val supported = trackingService?.trackingCapability?.supportHealthTrackerTypes ?: emptyList()
             sleepStartMs = System.currentTimeMillis()
+            isAutoSleepSession = auto
             _isSleepTracking.value = true
 
             var lastHrSaved = 0L
@@ -772,11 +780,19 @@ class SamsungSensorManager(
                     sleepTrackers.add(tempTracker)
                 }
             }
-            measureStateSetter = SensorMeasureState(false, "Сон", "Ночной трекер сна включён")
+            measureStateSetter = SensorMeasureState(
+                false,
+                "Сон",
+                if (auto) "Авто-сон включён" else "Ночной трекер сна включён"
+            )
         }
     }
 
-    private fun stopSleepTracking() {
+    fun stopSleepTracking(manual: Boolean = true) {
+        if (manual && isAutoSleepSession) {
+            autoSleepDismissedTonight = true
+        }
+        isAutoSleepSession = false
         sleepTrackers.forEach { runCatching { it.unsetEventListener() } }
         sleepTrackers.clear()
         val endMs = System.currentTimeMillis()
@@ -791,5 +807,44 @@ class SamsungSensorManager(
         sleepStartMs = 0L
         _isSleepTracking.value = false
         emitStatusToPhone()
+    }
+
+    fun startWorkoutSweatLoss(workoutType: String) {
+        ensureConnected {
+            val supported = trackingService?.trackingCapability?.supportHealthTrackerTypes ?: emptyList()
+            if (!supported.contains(HealthTrackerType.SWEAT_LOSS)) return@ensureConnected
+            runCatching { workoutSweatTracker?.unsetEventListener() }
+            workoutSweatMl = 0f
+            workoutSweatType = workoutType
+            val exType = if (workoutType == "walking") ExerciseType.WALKING else ExerciseType.RUNNING
+            val tracker = trackingService?.getHealthTracker(
+                HealthTrackerType.SWEAT_LOSS,
+                buildUserProfile(),
+                exType
+            ) ?: return@ensureConnected
+            workoutSweatTracker = tracker
+            tracker.setEventListener(object : HealthTracker.TrackerEventListener {
+                override fun onDataReceived(list: MutableList<DataPoint>) {
+                    val ml = list.lastOrNull()?.getValue(ValueKey.SweatLossSet.SWEAT_LOSS) ?: return
+                    if (ml >= 0f) workoutSweatMl = ml
+                }
+                override fun onFlushCompleted() = Unit
+                override fun onError(error: HealthTracker.TrackerError) = Unit
+            })
+        }
+    }
+
+    fun stopWorkoutSweatLoss() {
+        runCatching { workoutSweatTracker?.unsetEventListener() }
+        workoutSweatTracker = null
+        if (workoutSweatMl > 0f) {
+            val json = JSONObject().apply {
+                put("timestampMs", System.currentTimeMillis())
+                put("sweatLossMl", workoutSweatMl.toDouble())
+                put("exerciseType", workoutSweatType)
+            }.toString().toByteArray(Charsets.UTF_8)
+            onSweatLossCompleted(json)
+            workoutSweatMl = 0f
+        }
     }
 }

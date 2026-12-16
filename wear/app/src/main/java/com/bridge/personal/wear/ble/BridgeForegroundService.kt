@@ -134,6 +134,12 @@ class BridgeForegroundService : Service() {
         val arr = JSONArray(BridgeRepository.discoveredBundleIds.value.sorted())
         sendL2capPacket(PacketType.DISCOVERED_APPS, arr.toString().toByteArray(Charsets.UTF_8))
     }
+    private val autoSleepWatchdogRunnable = object : Runnable {
+        override fun run() {
+            evaluateAutoSleep()
+            mainHandler.postDelayed(this, 600_000L)
+        }
+    }
 
     private val bondStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -164,6 +170,7 @@ class BridgeForegroundService : Service() {
             if (percent != lastReportedBatteryPct || charging != lastReportedCharging) {
                 lastReportedBatteryPct = percent
                 lastReportedCharging = charging
+                evaluateAutoSleep()
                 val json = JSONObject()
                     .put("percent", percent)
                     .put("isCharging", charging)
@@ -254,6 +261,8 @@ class BridgeForegroundService : Service() {
 
         startForeground(FG_NOTIFICATION_ID, buildServiceNotification("Waiting for iPhone..."))
         startBridgeServerAndAdvertising()
+        mainHandler.removeCallbacks(autoSleepWatchdogRunnable)
+        mainHandler.postDelayed(autoSleepWatchdogRunnable, 5_000L)
         return START_STICKY
     }
 
@@ -262,6 +271,7 @@ class BridgeForegroundService : Service() {
         mainHandler.removeCallbacks(antiLostRunnable)
         mainHandler.removeCallbacks(advertisingWatchdog)
         mainHandler.removeCallbacks(l2capKeepAliveRunnable)
+        mainHandler.removeCallbacks(autoSleepWatchdogRunnable)
         try { unregisterReceiver(bondStateReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(batteryReceiver) } catch (_: Exception) {}
         stopFindWatch()
@@ -313,9 +323,45 @@ class BridgeForegroundService : Service() {
         return hidRemote?.triggerShutter() ?: false
     }
 
-    fun startWorkout(type: String) = healthManager.startWorkout(type)
+    fun startWorkout(type: String) {
+        healthManager.startWorkout(type)
+        samsungSensorManager.startWorkoutSweatLoss(type)
+    }
 
-    fun stopWorkout() = healthManager.stopWorkout()
+    fun stopWorkout() {
+        healthManager.stopWorkout()
+        samsungSensorManager.stopWorkoutSweatLoss()
+    }
+
+    private fun isWatchCharging(): Boolean {
+        lastReportedCharging?.let { return it }
+        val status = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val plugged = status?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+        return plugged != 0
+    }
+
+    private fun evaluateAutoSleep() {
+        val cal = java.util.Calendar.getInstance()
+        val hour = cal.get(java.util.Calendar.HOUR_OF_DAY)
+        val minute = cal.get(java.util.Calendar.MINUTE)
+        val inNightWindow = hour >= 23 || hour < 7 || (hour == 7 && minute < 30)
+        val charging = isWatchCharging()
+
+        if (charging) {
+            if (samsungSensorManager.isSleepTracking.value) {
+                samsungSensorManager.stopSleepTracking(manual = false)
+            }
+        } else if (inNightWindow) {
+            if (!samsungSensorManager.isSleepTracking.value && !samsungSensorManager.autoSleepDismissedTonight) {
+                samsungSensorManager.startSleepTracking(auto = true)
+            }
+        } else {
+            samsungSensorManager.autoSleepDismissedTonight = false
+            if (samsungSensorManager.isSleepTracking.value && samsungSensorManager.isAutoSleepSession) {
+                samsungSensorManager.stopSleepTracking(manual = false)
+            }
+        }
+    }
 
     fun toggleMuteAllFromWatch() {
         val next = !BridgeRepository.muteAll.value
@@ -380,10 +426,12 @@ class BridgeForegroundService : Service() {
                     sendDiscoveredApps()
                     samsungSensorManager.pushCurrentStatus()
                     mainHandler.removeCallbacks(l2capKeepAliveRunnable)
+        mainHandler.removeCallbacks(autoSleepWatchdogRunnable)
                     mainHandler.postDelayed(l2capKeepAliveRunnable, 25_000)
                 },
                 onClientDisconnected = {
                     mainHandler.removeCallbacks(l2capKeepAliveRunnable)
+        mainHandler.removeCallbacks(autoSleepWatchdogRunnable)
                 }
             ).also { it.start() }
         }
