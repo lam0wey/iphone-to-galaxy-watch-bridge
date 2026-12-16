@@ -130,6 +130,10 @@ class BridgeForegroundService : Service() {
             }
         }
     }
+    private val discoveredAppsDebounceRunnable = Runnable {
+        val arr = JSONArray(BridgeRepository.discoveredBundleIds.value.sorted())
+        sendL2capPacket(PacketType.DISCOVERED_APPS, arr.toString().toByteArray(Charsets.UTF_8))
+    }
 
     private val bondStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -202,7 +206,8 @@ class BridgeForegroundService : Service() {
             onEcgCompleted = { ecgBytes -> sendL2capPacket(PacketType.ECG_RECORD, ecgBytes) },
             onBiaCompleted = { biaBytes -> sendL2capPacket(PacketType.BIA_RECORD, biaBytes) },
             onPpgRespCompleted = { ppgBytes -> sendL2capPacket(PacketType.PPG_RESP_RECORD, ppgBytes) },
-            onSweatLossCompleted = { sweatBytes -> sendL2capPacket(PacketType.SWEAT_LOSS_RECORD, sweatBytes) }
+            onSweatLossCompleted = { sweatBytes -> sendL2capPacket(PacketType.SWEAT_LOSS_RECORD, sweatBytes) },
+            onStatusChanged = { statusBytes -> sendL2capPacket(PacketType.SENSOR_STATUS, statusBytes) }
         )
 
         ancsClient = AncsClient(
@@ -338,8 +343,8 @@ class BridgeForegroundService : Service() {
     }
 
     fun sendDiscoveredApps() {
-        val arr = JSONArray(BridgeRepository.discoveredBundleIds.value.sorted())
-        sendL2capPacket(PacketType.DISCOVERED_APPS, arr.toString().toByteArray(Charsets.UTF_8))
+        mainHandler.removeCallbacks(discoveredAppsDebounceRunnable)
+        mainHandler.postDelayed(discoveredAppsDebounceRunnable, 1500L)
     }
 
     fun flushHealthQueue() {
@@ -372,6 +377,7 @@ class BridgeForegroundService : Service() {
                     sendWatchBatteryStatus()
                     flushHealthQueue()
                     sendDiscoveredApps()
+                    samsungSensorManager.pushCurrentStatus()
                     mainHandler.removeCallbacks(l2capKeepAliveRunnable)
                     mainHandler.postDelayed(l2capKeepAliveRunnable, 25_000)
                 },
@@ -485,6 +491,9 @@ class BridgeForegroundService : Service() {
             PacketType.USER_PROFILE -> {
                 samsungSensorManager.updateUserProfile(frame.payload)
             }
+            PacketType.REMOTE_SENSOR_CMD -> {
+                samsungSensorManager.handleRemoteCommand(frame.payload)
+            }
         }
     }
 
@@ -574,6 +583,7 @@ class BridgeForegroundService : Service() {
                 hidRemote?.start(device)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 connectedIphone = null
+                l2capServer?.closeActiveClient()
                 clientGatt?.close()
                 clientGatt = null
                 synchronized(gattLock) {
@@ -611,6 +621,13 @@ class BridgeForegroundService : Service() {
             offset: Int,
             value: ByteArray?
         ) {
+            if (characteristic.uuid == BridgeUuids.CONTROL_CHAR && value != null) {
+                val cmd = String(value, Charsets.UTF_8)
+                if (cmd == "RESET_L2CAP") {
+                    val newPsm = l2capServer?.restartServer() ?: 0
+                    Log.i(TAG, "RESET_L2CAP requested by iPhone, new PSM=$newPsm")
+                }
+            }
             if (responseNeeded) {
                 gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value)
             }

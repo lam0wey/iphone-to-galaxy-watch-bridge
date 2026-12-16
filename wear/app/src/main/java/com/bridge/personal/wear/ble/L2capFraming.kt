@@ -24,6 +24,8 @@ object PacketType {
     const val USER_PROFILE: Byte = 0x16
     const val PPG_RESP_RECORD: Byte = 0x17
     const val SWEAT_LOSS_RECORD: Byte = 0x18
+    const val REMOTE_SENSOR_CMD: Byte = 0x19
+    const val SENSOR_STATUS: Byte = 0x1A
 
     const val PHOTO_META: Byte = 0x20
     const val PHOTO_CHUNK: Byte = 0x21

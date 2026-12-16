@@ -27,6 +27,7 @@ class L2capBridgeServer(
     @Volatile
     private var activeSocket: BluetoothSocket? = null
     private val acceptExecutor = Executors.newSingleThreadExecutor()
+    private val readExecutor = Executors.newSingleThreadExecutor()
     private val writeExecutor = Executors.newSingleThreadExecutor()
 
     @Volatile
@@ -45,28 +46,58 @@ class L2capBridgeServer(
 
         acceptExecutor.execute {
             while (running) {
-                var socket: BluetoothSocket? = null
+                val currentServer = serverSocket
+                if (currentServer == null) {
+                    try { Thread.sleep(300) } catch (_: InterruptedException) { break }
+                    continue
+                }
                 try {
-                    socket = serverSocket?.accept() ?: break
+                    val socket = currentServer.accept() ?: continue
                     Log.i(TAG, "L2CAP client connected")
-                    activeSocket?.close()
+                    closeActiveClient()
                     activeSocket = socket
                     onClientConnected()
-                    readLoop(socket)
+                    readExecutor.execute {
+                        try {
+                            readLoop(socket)
+                        } catch (e: IOException) {
+                            if (running) Log.w(TAG, "L2CAP read error: ${e.message}")
+                        } finally {
+                            try { socket.close() } catch (_: Exception) {}
+                            if (activeSocket === socket) {
+                                activeSocket = null
+                            }
+                            onClientDisconnected()
+                        }
+                    }
                 } catch (e: IOException) {
-                    if (running) Log.w(TAG, "L2CAP accept/read error: ${e.message}")
-                } finally {
-                    try {
-                        socket?.close()
-                    } catch (_: Exception) {
+                    if (running) Log.w(TAG, "L2CAP accept error: ${e.message}")
+                    if (serverSocket === currentServer) {
+                        try { Thread.sleep(300) } catch (_: InterruptedException) { break }
                     }
-                    if (activeSocket === socket) {
-                        activeSocket = null
-                    }
-                    onClientDisconnected()
                 }
             }
         }
+        return psm
+    }
+
+    fun closeActiveClient() {
+        try {
+            activeSocket?.close()
+        } catch (_: Exception) {
+        }
+        activeSocket = null
+    }
+
+    fun restartServer(): Int {
+        closeActiveClient()
+        try {
+            serverSocket?.close()
+        } catch (_: Exception) {
+        }
+        serverSocket = adapter.listenUsingInsecureL2capChannel()
+        psm = serverSocket?.psm ?: 0
+        Log.i(TAG, "Restarted L2CAP server on PSM: $psm")
         return psm
     }
 
@@ -100,6 +131,7 @@ class L2capBridgeServer(
         serverSocket = null
         psm = 0
         acceptExecutor.shutdownNow()
+        readExecutor.shutdownNow()
         writeExecutor.shutdownNow()
     }
 

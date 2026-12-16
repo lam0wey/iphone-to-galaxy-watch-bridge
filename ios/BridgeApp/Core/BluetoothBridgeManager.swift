@@ -53,6 +53,11 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     @Published private(set) var latestHeartRateBpm: Int = 0
     @Published private(set) var recentWorkouts: [IncomingWorkoutRecord] = []
     @Published private(set) var sentPhotosHistory: [SentPhotoRecord] = []
+    @Published private(set) var watchSensorMeasuring: Bool = false
+    @Published private(set) var watchActiveSensor: String = ""
+    @Published private(set) var watchSensorStatusText: String = ""
+    @Published private(set) var watchSensorProgress: Int = 0
+    @Published private(set) var watchSleepTracking: Bool = false
 
     let healthKit = HealthKitManager()
 
@@ -142,6 +147,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
 
     @objc private func onAppWillEnterForeground() {
         if centralManager.state == .poweredOn && !l2capReady {
+            l2capRetryCount = 0
             startScanning()
         }
     }
@@ -214,6 +220,17 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
         guard let peripheral = connectedPeripheral, let char = controlCharacteristic else {
             log("Ping failed: not connected")
             return
+        }
+        if !l2capReady {
+            l2capRetryCount = 0
+            peripheral.writeValue(Data("RESET_L2CAP".utf8), for: char, type: .withResponse)
+            if let psmChar = psmCharacteristic {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    if peripheral.state == .connected {
+                        peripheral.readValue(for: psmChar)
+                    }
+                }
+            }
         }
         peripheral.writeValue(Data("PING".utf8), for: char, type: .withResponse)
         sendIphoneBattery()
@@ -319,6 +336,11 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
             self.lastSyncDate = Date()
             self.log("Sent daily summary to Watch: \(summary.totalSteps) steps")
         }
+    }
+
+    func sendRemoteSensorCommand(_ sensor: String) {
+        sendJsonFrame(type: .remoteSensorCmd, dict: ["sensor": sensor])
+        log("Remote sensor cmd: \(sensor)")
     }
 
     func sendUserProfile(heightCm: Int, weightKg: Int, age: Int, gender: Int) {
@@ -632,6 +654,14 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
                 lastSyncDate = Date()
                 log("Received Sweat Loss (\(Int(sweat.sweatLossMl)) ml)")
             }
+        case .sensorStatus:
+            if let obj = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any] {
+                watchSensorMeasuring = obj["isMeasuring"] as? Bool ?? false
+                watchActiveSensor = obj["activeSensor"] as? String ?? ""
+                watchSensorStatusText = obj["statusText"] as? String ?? ""
+                watchSensorProgress = obj["progressPercent"] as? Int ?? 0
+                watchSleepTracking = obj["isSleepTracking"] as? Bool ?? false
+            }
         case .deviceStatus:
             if let obj = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any] {
                 watchFreeStorageMb = obj["freeStorageMb"] as? Int ?? -1
@@ -840,9 +870,12 @@ extension BluetoothBridgeManager: CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral, didOpen channel: CBL2CAPChannel?, error: Error?) {
         guard error == nil, let channel else {
             log("L2CAP open failed: \(error?.localizedDescription ?? "unknown")")
-            if peripheral.state == .connected, l2capRetryCount < 3, let psmChar = psmCharacteristic {
+            if peripheral.state == .connected, l2capRetryCount < 5, let psmChar = psmCharacteristic {
                 l2capRetryCount += 1
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                if let ctrl = controlCharacteristic {
+                    peripheral.writeValue(Data("RESET_L2CAP".utf8), for: ctrl, type: .withResponse)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                     if peripheral.state == .connected {
                         peripheral.readValue(for: psmChar)
                     }

@@ -17,6 +17,7 @@ struct HealthTabView: View {
                 VStack(spacing: 16) {
                     activityRingsCard
                     allMetricsGridCard
+                    remoteBioActiveCard
                     ecgCard
                     biaCard
                     ppgAndSweatCard
@@ -240,6 +241,96 @@ struct HealthTabView: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.75)
         }
+    }
+
+    private var remoteBioActiveCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Удалённый запуск BioActive", systemImage: "sensor.tag.radiowaves.forward.fill")
+                    .font(.headline)
+                    .foregroundStyle(.blue)
+                Spacer()
+                if bridge.watchSensorMeasuring {
+                    Text("\(bridge.watchSensorProgress)%")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.orange)
+                }
+            }
+
+            if bridge.watchSensorMeasuring || !bridge.watchSensorStatusText.isEmpty {
+                HStack(spacing: 10) {
+                    Text(bridge.watchSensorStatusText.isEmpty ? bridge.watchActiveSensor : bridge.watchSensorStatusText)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(bridge.watchSensorMeasuring ? .orange : .green)
+                    Spacer()
+                    if bridge.watchSensorMeasuring {
+                        Button("Стоп") {
+                            bridge.sendRemoteSensorCommand("stop")
+                        }
+                        .font(.caption.weight(.bold))
+                        .buttonStyle(.borderedProminent)
+                        .tint(.red)
+                    }
+                }
+                if bridge.watchSensorMeasuring {
+                    ProgressView(value: Double(bridge.watchSensorProgress), total: 100.0)
+                        .tint(.orange)
+                }
+            }
+
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                remoteSensorButton(title: "Пульс / HRV", icon: "heart.fill", color: .red, cmd: "hrv")
+                remoteSensorButton(title: "SpO2", icon: "lungs.fill", color: .cyan, cmd: "spo2")
+                remoteSensorButton(title: "Температура", icon: "thermometer.medium", color: .mint, cmd: "skin_temp")
+                remoteSensorButton(title: "Дыхание (PPG)", icon: "wind", color: .teal, cmd: "ppg")
+                remoteSensorButton(title: "Пот (Sweat)", icon: "drop.degreesign.fill", color: .blue, cmd: "sweat")
+                remoteSensorButton(title: "EDA", icon: "bolt.heart.fill", color: .purple, cmd: "eda")
+            }
+
+            Button {
+                bridge.sendRemoteSensorCommand("sleep_toggle")
+            } label: {
+                Label(
+                    bridge.watchSleepTracking ? "Остановить ночной сон" : "Запустить ночной сон",
+                    systemImage: bridge.watchSleepTracking ? "moon.zzz.fill" : "moon.stars.fill"
+                )
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 9)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(bridge.watchSleepTracking ? .orange : .indigo)
+            .disabled(!bridge.l2capReady)
+
+            if !bridge.l2capReady {
+                Text("Подключите L2CAP для удалённого запуска датчиков.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(18)
+        .liquidGlass(cornerRadius: 24)
+    }
+
+    private func remoteSensorButton(title: String, icon: String, color: Color, cmd: String) -> some View {
+        Button {
+            bridge.sendRemoteSensorCommand(cmd)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(color)
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 10)
+            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(!bridge.l2capReady || bridge.watchSensorMeasuring)
     }
 
     private var ecgCard: some View {
