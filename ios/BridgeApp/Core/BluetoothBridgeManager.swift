@@ -43,6 +43,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     @Published private(set) var logs: [String] = []
     @Published var alarms: [BridgeAlarm] = []
     @Published var mutedBundleIds: Set<String> = []
+    @Published var muteAll: Bool = false
     @Published private(set) var watchFreeStorageMb: Int = -1
     @Published private(set) var watchTotalStorageMb: Int = -1
     @Published private(set) var watchCanWriteSettings: Bool = false
@@ -72,11 +73,14 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     private let restoreIdentifier = "com.bridge.personal.ios.central"
     private let alarmsDefaultsKey = "bridge_saved_alarms_v1"
     private let lastWatchUuidKey = "bridge_last_watch_uuid"
+    private let muteAllDefaultsKey = "bridge_mute_all_v1"
+    private let mutedIdsDefaultsKey = "bridge_muted_ids_v1"
 
     override init() {
         super.init()
         UIDevice.current.isBatteryMonitoringEnabled = true
         loadAlarms()
+        loadMuteRules()
         requestLocalNotificationPermission()
 
         healthKit.objectWillChange
@@ -222,13 +226,44 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     }
 
     func setMuteRule(bundleId: String, muted: Bool) {
+        if bundleId == "*" {
+            setMuteAll(muted)
+            return
+        }
         if muted {
             mutedBundleIds.insert(bundleId)
         } else {
             mutedBundleIds.remove(bundleId)
         }
+        saveMuteRules()
         sendJsonFrame(type: .muteRule, dict: ["bundleId": bundleId, "muted": muted])
         log("\(muted ? "Muted" : "Unmuted") \(bundleId)")
+    }
+
+    func setMuteAll(_ muted: Bool) {
+        muteAll = muted
+        saveMuteRules()
+        sendJsonFrame(type: .muteRule, dict: ["bundleId": "*", "muted": muted])
+        log(muted ? "Muted ALL notifications" : "Unmuted ALL notifications")
+    }
+
+    private func loadMuteRules() {
+        muteAll = UserDefaults.standard.bool(forKey: muteAllDefaultsKey)
+        if let arr = UserDefaults.standard.stringArray(forKey: mutedIdsDefaultsKey) {
+            mutedBundleIds = Set(arr)
+        }
+    }
+
+    private func saveMuteRules() {
+        UserDefaults.standard.set(muteAll, forKey: muteAllDefaultsKey)
+        UserDefaults.standard.set(Array(mutedBundleIds), forKey: mutedIdsDefaultsKey)
+    }
+
+    private func syncMuteRulesToWatch() {
+        sendJsonFrame(type: .muteRule, dict: ["bundleId": "*", "muted": muteAll])
+        for id in mutedBundleIds {
+            sendJsonFrame(type: .muteRule, dict: ["bundleId": id, "muted": true])
+        }
     }
 
     func requestWatchStatus() {
@@ -516,6 +551,19 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
                 watchTotalStorageMb = obj["totalStorageMb"] as? Int ?? -1
                 watchCanWriteSettings = obj["canWriteSettings"] as? Bool ?? false
             }
+        case .muteRule:
+            if let obj = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any],
+               let bundleId = obj["bundleId"] as? String,
+               let muted = obj["muted"] as? Bool {
+                if bundleId == "*" {
+                    muteAll = muted
+                } else if muted {
+                    mutedBundleIds.insert(bundleId)
+                } else {
+                    mutedBundleIds.remove(bundleId)
+                }
+                saveMuteRules()
+            }
         default:
             break
         }
@@ -706,6 +754,7 @@ extension BluetoothBridgeManager: CBPeripheralDelegate {
         log("L2CAP channel ready (PSM \(channel.psm))")
         sendIphoneBattery()
         saveAndSyncAlarms()
+        syncMuteRulesToWatch()
         requestWatchStatus()
         syncHealthSummaryToWatch()
     }

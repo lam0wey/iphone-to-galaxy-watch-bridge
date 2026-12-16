@@ -19,12 +19,18 @@ struct ControlTabView: View {
         ("Вс", 1 << 0)
     ]
 
-    private let mutePresets: [(name: String, id: String)] = [
-        ("Telegram", "ph.telegra.Telegraph"),
-        ("WhatsApp", "net.whatsapp.WhatsApp"),
-        ("Instagram", "com.burbn.instagram"),
-        ("YouTube", "com.google.ios.youtube"),
-        ("Mail", "com.apple.mobilemail")
+    private let mutePresets: [(name: String, id: String, icon: String, color: Color)] = [
+        ("Telegram", "ph.telegra.Telegraph", "paperplane.fill", .cyan),
+        ("WhatsApp", "net.whatsapp.WhatsApp", "message.fill", .green),
+        ("Instagram", "com.burbn.instagram", "camera.fill", .pink),
+        ("VK", "com.vk.vkclient", "bubble.left.and.bubble.right.fill", .blue),
+        ("Discord", "com.hammerandchisel.discord", "headphones", .indigo),
+        ("YouTube", "com.google.ios.youtube", "play.rectangle.fill", .red),
+        ("Mail", "com.apple.mobilemail", "envelope.fill", .blue),
+        ("Сбер", "ru.sberbank.sberbankonline", "building.columns.fill", .green),
+        ("Т-Банк", "com.tinkoff.Tinkoff", "creditcard.fill", .yellow),
+        ("Ozon", "ru.ozon.app", "bag.fill", .blue),
+        ("Wildberries", "ru.wildberries.wb", "bag.fill", .purple)
     ]
 
     var body: some View {
@@ -125,12 +131,34 @@ struct ControlTabView: View {
             Text("Фильтр уведомлений (Mute)")
                 .font(.headline)
 
+            Toggle(isOn: Binding(
+                get: { bridge.muteAll },
+                set: { bridge.setMuteAll($0) }
+            )) {
+                Label("Замьютить все приложения", systemImage: "bell.slash.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(bridge.muteAll ? .red : .primary)
+            }
+            .disabled(!bridge.l2capReady)
+
+            Divider().overlay(Color.white.opacity(0.12))
+
             ForEach(mutePresets, id: \.id) { preset in
-                Toggle(preset.name, isOn: Binding(
+                Toggle(isOn: Binding(
                     get: { bridge.mutedBundleIds.contains(preset.id) },
                     set: { muted in bridge.setMuteRule(bundleId: preset.id, muted: muted) }
-                ))
-                .disabled(!bridge.l2capReady)
+                )) {
+                    HStack(spacing: 10) {
+                        Image(systemName: preset.icon)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 26, height: 26)
+                            .background(preset.color, in: Circle())
+                        Text(preset.name)
+                    }
+                }
+                .disabled(!bridge.l2capReady || bridge.muteAll)
+                .opacity(bridge.muteAll ? 0.5 : 1.0)
             }
 
             HStack {

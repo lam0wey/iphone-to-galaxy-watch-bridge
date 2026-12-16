@@ -162,6 +162,7 @@ class BridgeForegroundService : Service() {
         activeInstance = this
         createNotificationChannels()
         AlarmScheduler.restoreSaved(this)
+        BridgeRepository.loadMutePrefs(this)
 
         bluetoothManager = getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
         bluetoothAdapter = bluetoothManager.adapter
@@ -282,6 +283,14 @@ class BridgeForegroundService : Service() {
 
     fun stopWorkout() = healthManager.stopWorkout()
 
+    fun toggleMuteAllFromWatch() {
+        val next = !BridgeRepository.muteAll.value
+        BridgeRepository.setMuteRule("*", next)
+        BridgeRepository.saveMutePrefs(this)
+        val json = JSONObject().put("bundleId", "*").put("muted", next).toString()
+        sendL2capPacket(PacketType.MUTE_RULE, json.toByteArray(Charsets.UTF_8))
+    }
+
     fun flushHealthQueue() {
         val batch = healthQueue.peekBatch(50)
         if (batch.isNotEmpty()) {
@@ -390,6 +399,7 @@ class BridgeForegroundService : Service() {
             PacketType.MUTE_RULE -> {
                 val obj = JSONObject(String(frame.payload, Charsets.UTF_8))
                 BridgeRepository.setMuteRule(obj.getString("bundleId"), obj.getBoolean("muted"))
+                BridgeRepository.saveMutePrefs(this)
             }
             PacketType.PHOTO_META -> photoReceiver.handleMeta(frame.payload)
             PacketType.PHOTO_CHUNK -> photoReceiver.handleChunk(frame.payload)

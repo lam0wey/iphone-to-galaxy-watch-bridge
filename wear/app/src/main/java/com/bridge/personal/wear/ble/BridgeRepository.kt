@@ -1,5 +1,6 @@
 package com.bridge.personal.wear.ble
 
+import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -60,6 +61,9 @@ object BridgeRepository {
     private val _mutedBundleIds = MutableStateFlow<Set<String>>(emptySet())
     val mutedBundleIds: StateFlow<Set<String>> = _mutedBundleIds.asStateFlow()
 
+    private val _muteAll = MutableStateFlow(false)
+    val muteAll: StateFlow<Boolean> = _muteAll.asStateFlow()
+
     private val _clipboardText = MutableStateFlow<String>("")
     val clipboardText: StateFlow<String> = _clipboardText.asStateFlow()
 
@@ -112,12 +116,30 @@ object BridgeRepository {
     }
 
     fun setMuteRule(bundleId: String, muted: Boolean) {
+        if (bundleId == "*") {
+            _muteAll.value = muted
+            return
+        }
         _mutedBundleIds.update { current ->
             if (muted) current + bundleId else current - bundleId
         }
     }
 
-    fun isMuted(bundleId: String): Boolean = _mutedBundleIds.value.contains(bundleId)
+    fun isMuted(bundleId: String): Boolean = _muteAll.value || _mutedBundleIds.value.contains(bundleId)
+
+    fun loadMutePrefs(context: Context) {
+        val prefs = context.getSharedPreferences("bridge_mute_prefs", Context.MODE_PRIVATE)
+        _muteAll.value = prefs.getBoolean("mute_all", false)
+        _mutedBundleIds.value = prefs.getStringSet("muted_ids", emptySet()) ?: emptySet()
+    }
+
+    fun saveMutePrefs(context: Context) {
+        context.getSharedPreferences("bridge_mute_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("mute_all", _muteAll.value)
+            .putStringSet("muted_ids", _mutedBundleIds.value)
+            .apply()
+    }
 
     fun setClipboardText(text: String) {
         _clipboardText.value = text

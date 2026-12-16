@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhonelinkRing
 import androidx.compose.material.icons.rounded.PhotoLibrary
@@ -99,6 +100,7 @@ fun BridgeWatchApp() {
     val clipboardText by BridgeRepository.clipboardText.collectAsState()
     val alarms by BridgeRepository.alarms.collectAsState()
     val isFindingWatch by BridgeRepository.isFindingWatch.collectAsState()
+    val muteAll by BridgeRepository.muteAll.collectAsState()
 
     var currentTab by remember { mutableStateOf(WatchTab.HOME) }
     var findingIphone by remember { mutableStateOf(false) }
@@ -303,6 +305,12 @@ fun BridgeWatchApp() {
                                             BridgeForegroundService.activeInstance?.sendFindIphone(findingIphone)
                                         }
                                     )
+                                    DockIconButton(
+                                        icon = if (muteAll) Icons.Rounded.NotificationsOff else Icons.Rounded.NotificationsActive,
+                                        tint = if (muteAll) Color.White else WatchColors.TextSecondary,
+                                        background = if (muteAll) WatchColors.AccentRed else WatchColors.SurfaceCard,
+                                        onClick = { BridgeForegroundService.activeInstance?.toggleMuteAllFromWatch() }
+                                    )
                                 }
                             }
                         }
@@ -500,16 +508,16 @@ private fun NotificationCard(notif: AncsNotification) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
-                        .size(20.dp)
+                        .size(24.dp)
                         .clip(CircleShape)
                         .background(Color(meta.colorHex)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = meta.shortBadge.take(2),
-                        style = MaterialTheme.typography.caption3,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
+                    Icon(
+                        imageVector = meta.icon,
+                        contentDescription = meta.displayName,
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp)
                     )
                 }
                 Spacer(modifier = Modifier.width(6.dp))

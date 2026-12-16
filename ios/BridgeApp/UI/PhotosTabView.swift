@@ -89,10 +89,13 @@ struct PhotosTabView: View {
                 guard !newItems.isEmpty else { return }
                 Task {
                     var prepared: [PreparedOriginalPhoto] = []
-                    for item in newItems {
-                        if let p = try? await PhotoExportHelper.exportOriginal(from: item) {
+                    for (idx, item) in newItems.enumerated() {
+                        if let p = try? await PhotoExportHelper.exportOriginal(from: item, index: idx) {
                             prepared.append(p)
                         }
+                    }
+                    prepared.sort {
+                        $0.fileName.localizedStandardCompare($1.fileName) == .orderedAscending
                     }
                     if !prepared.isEmpty {
                         bridge.sendPhotosLossless(prepared, useWifiTurbo: useWifiTurbo)

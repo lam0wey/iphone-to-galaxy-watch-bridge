@@ -48,6 +48,8 @@ class PhotoReceiver(
     }
     private val transfers = mutableMapOf<String, ActiveTransfer>()
     private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val galleryOrderLock = Any()
+    private var lastGalleryOrderMs = 0L
 
     fun listPhotos(): List<File> {
         return photosDir.listFiles()
@@ -251,11 +253,18 @@ class PhotoReceiver(
 
     private fun exportToSystemGallery(file: File, mimeType: String) {
         runCatching {
+            val timestampMs = synchronized(galleryOrderLock) {
+                val now = System.currentTimeMillis()
+                lastGalleryOrderMs = maxOf(now, lastGalleryOrderMs + 1000L)
+                lastGalleryOrderMs
+            }
             val resolver = context.contentResolver
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, file.name)
                 put(MediaStore.Images.Media.MIME_TYPE, mimeType)
                 put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Bridge")
+                put(MediaStore.Images.Media.DATE_TAKEN, timestampMs)
+                put(MediaStore.Images.Media.DATE_ADDED, timestampMs / 1000L)
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
             val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return

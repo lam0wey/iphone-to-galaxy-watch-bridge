@@ -52,7 +52,7 @@ fun GalleryScreen(
     var photos by remember {
         mutableStateOf(
             photosDir.listFiles()?.filter { it.isFile && !it.name.endsWith(".part") }
-                ?.sortedByDescending { it.lastModified() } ?: emptyList()
+                ?.sortedBy { it.name.lowercase() } ?: emptyList()
         )
     }
     var selectedFile by remember { mutableStateOf<File?>(null) }
@@ -64,7 +64,7 @@ fun GalleryScreen(
                 selectedFile?.delete()
                 selectedFile = null
                 photos = photosDir.listFiles()?.filter { it.isFile && !it.name.endsWith(".part") }
-                    ?.sortedByDescending { it.lastModified() } ?: emptyList()
+                    ?.sortedBy { it.name.lowercase() } ?: emptyList()
             },
             onClose = { selectedFile = null }
         )

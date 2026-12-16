@@ -15,8 +15,8 @@ struct PreparedOriginalPhoto {
 
 enum PhotoExportHelper {
     /// Extracts the exact, uncompressed original bytes from PhotosPickerItem
-    /// (supporting HEIC, JPEG, PNG) without re-encoding.
-    static func exportOriginal(from item: PhotosPickerItem) async throws -> PreparedOriginalPhoto {
+    /// (supporting HEIC, JPEG, PNG) without re-encoding, preserving original filename when available.
+    static func exportOriginal(from item: PhotosPickerItem, index: Int) async throws -> PreparedOriginalPhoto {
         guard let rawData = try await item.loadTransferable(type: Data.self) else {
             throw NSError(domain: "BridgePhoto", code: 1, userInfo: [NSLocalizedDescriptionKey: "Не удалось прочитать файл"])
         }
@@ -24,7 +24,15 @@ enum PhotoExportHelper {
         let transferId = UUID()
         let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "heic"
         let mime = item.supportedContentTypes.first?.preferredMIMEType ?? "image/heic"
-        let fileName = "IMG_\(transferId.uuidString.prefix(8)).\(ext)"
+
+        var resolvedName: String?
+        if let localId = item.itemIdentifier {
+            let assets = PHAsset.fetchAssets(withLocalIdentifiers: [localId], options: nil)
+            if let asset = assets.firstObject {
+                resolvedName = PHAssetResource.assetResources(for: asset).first?.originalFilename
+            }
+        }
+        let fileName = resolvedName ?? String(format: "%03d_IMG.%@", index + 1, ext)
 
         let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(transferId.uuidString).\(ext)")
         try rawData.write(to: tempURL, options: .atomic)
