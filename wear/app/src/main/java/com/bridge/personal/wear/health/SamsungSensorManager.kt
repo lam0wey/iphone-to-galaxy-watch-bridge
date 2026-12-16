@@ -74,6 +74,9 @@ class SamsungSensorManager(
     private var sleepStartMs: Long = 0L
     private var sleepSpO2Runnable: Runnable? = null
     private var sleepDutyCycleRunnable: Runnable? = null
+    private var activeBurstEndRunnable: Runnable? = null
+    private var activeTempTimeoutRunnable: Runnable? = null
+    private var hrRecoveryRunnable: Runnable? = null
     private var silentSpO2Tracker: HealthTracker? = null
     private var sleepBurstCount: Int = 0
     private var sleepOffWristStreak: Int = 0
@@ -249,6 +252,15 @@ class SamsungSensorManager(
         sleepSpO2Runnable = null
         sleepDutyCycleRunnable?.let { mainHandler.removeCallbacks(it) }
         sleepDutyCycleRunnable = null
+        activeBurstEndRunnable?.let { mainHandler.removeCallbacks(it) }
+        activeBurstEndRunnable = null
+        activeTempTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        activeTempTimeoutRunnable = null
+        activeBurstEndRunnable?.let { mainHandler.removeCallbacks(it) }
+        activeBurstEndRunnable = null
+        activeTempTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        activeTempTimeoutRunnable = null
+        cancelHrRecoveryCheck()
         sleepDutyCycleRunnable?.let { mainHandler.removeCallbacks(it) }
         sleepDutyCycleRunnable = null
         runCatching { silentSpO2Tracker?.unsetEventListener() }
@@ -822,26 +834,34 @@ class SamsungSensorManager(
                     }
                 }
                 sleepTrackers.add(hrTracker)
+                activeBurstEndRunnable?.let { mainHandler.removeCallbacks(it) }
+                activeBurstEndRunnable = endBurst
                 mainHandler.postDelayed(endBurst, 25_000L)
                 hrTracker.setEventListener(object : HealthTracker.TrackerEventListener {
                     override fun onDataReceived(list: MutableList<DataPoint>) {
-                        for (dp in list) {
-                            val hr = dp.getValue(ValueKey.HeartRateSet.HEART_RATE)
-                            val st = dp.getValue(ValueKey.HeartRateSet.HEART_RATE_STATUS)
-                            if (st == 1 && hr > 0) {
-                                gotOnWrist = true
-                                burstHr = hr
-                            }
-                            dp.getValue(ValueKey.HeartRateSet.IBI_LIST)?.let { ibis ->
-                                burstIbis.addAll(ibis.filter { it in 300..2000 })
+                        val copy = list.toList()
+                        mainHandler.post {
+                            for (dp in copy) {
+                                val hr = dp.getValue(ValueKey.HeartRateSet.HEART_RATE)
+                                val st = dp.getValue(ValueKey.HeartRateSet.HEART_RATE_STATUS)
+                                if (st == 1 && hr > 0) {
+                                    gotOnWrist = true
+                                    burstHr = hr
+                                }
+                                dp.getValue(ValueKey.HeartRateSet.IBI_LIST)?.let { ibis ->
+                                    burstIbis.addAll(ibis.filter { it in 300..2000 })
+                                }
                             }
                         }
                     }
                     override fun onFlushCompleted() = Unit
                     override fun onError(error: HealthTracker.TrackerError) {
-                        mainHandler.removeCallbacks(endBurst)
-                        runCatching { hrTracker.unsetEventListener() }
-                        sleepTrackers.remove(hrTracker)
+                        mainHandler.post {
+                            mainHandler.removeCallbacks(endBurst)
+                            if (activeBurstEndRunnable === endBurst) activeBurstEndRunnable = null
+                            runCatching { hrTracker.unsetEventListener() }
+                            sleepTrackers.remove(hrTracker)
+                        }
                     }
                 })
             }
@@ -855,24 +875,32 @@ class SamsungSensorManager(
                 sleepTrackers.remove(tempTracker)
             }
             sleepTrackers.add(tempTracker)
+            activeTempTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            activeTempTimeoutRunnable = tempTimeout
             mainHandler.postDelayed(tempTimeout, 15_000L)
             tempTracker.setEventListener(object : HealthTracker.TrackerEventListener {
                 override fun onDataReceived(list: MutableList<DataPoint>) {
                     val temp = list.lastOrNull()?.getValue(ValueKey.SkinTemperatureSet.OBJECT_TEMPERATURE) ?: 0f
                     if (temp > 20f) {
-                        mainHandler.removeCallbacks(tempTimeout)
-                        runCatching { tempTracker.unsetEventListener() }
-                        sleepTrackers.remove(tempTracker)
-                        val now = System.currentTimeMillis()
-                        queueStore.enqueue(HealthSampleEntity("gw7_sleep_temp_$now", "skin_temp", temp.toDouble(), now, now))
-                        onSamplesQueued()
+                        mainHandler.post {
+                            mainHandler.removeCallbacks(tempTimeout)
+                            if (activeTempTimeoutRunnable === tempTimeout) activeTempTimeoutRunnable = null
+                            runCatching { tempTracker.unsetEventListener() }
+                            sleepTrackers.remove(tempTracker)
+                            val now = System.currentTimeMillis()
+                            queueStore.enqueue(HealthSampleEntity("gw7_sleep_temp_$now", "skin_temp", temp.toDouble(), now, now))
+                            onSamplesQueued()
+                        }
                     }
                 }
                 override fun onFlushCompleted() = Unit
                 override fun onError(error: HealthTracker.TrackerError) {
-                    mainHandler.removeCallbacks(tempTimeout)
-                    runCatching { tempTracker.unsetEventListener() }
-                    sleepTrackers.remove(tempTracker)
+                    mainHandler.post {
+                        mainHandler.removeCallbacks(tempTimeout)
+                        if (activeTempTimeoutRunnable === tempTimeout) activeTempTimeoutRunnable = null
+                        runCatching { tempTracker.unsetEventListener() }
+                        sleepTrackers.remove(tempTracker)
+                    }
                 }
             })
         }
@@ -934,6 +962,15 @@ class SamsungSensorManager(
         sleepSpO2Runnable = null
         sleepDutyCycleRunnable?.let { mainHandler.removeCallbacks(it) }
         sleepDutyCycleRunnable = null
+        activeBurstEndRunnable?.let { mainHandler.removeCallbacks(it) }
+        activeBurstEndRunnable = null
+        activeTempTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        activeTempTimeoutRunnable = null
+        activeBurstEndRunnable?.let { mainHandler.removeCallbacks(it) }
+        activeBurstEndRunnable = null
+        activeTempTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        activeTempTimeoutRunnable = null
+        cancelHrRecoveryCheck()
         sleepDutyCycleRunnable?.let { mainHandler.removeCallbacks(it) }
         sleepDutyCycleRunnable = null
         runCatching { silentSpO2Tracker?.unsetEventListener() }
@@ -1045,11 +1082,18 @@ class SamsungSensorManager(
         }
     }
 
+    fun cancelHrRecoveryCheck() {
+        hrRecoveryRunnable?.let { mainHandler.removeCallbacks(it) }
+        hrRecoveryRunnable = null
+    }
+
     fun scheduleHrRecoveryCheck() {
+        cancelHrRecoveryCheck()
         val endHr = BridgeRepository.latestHeartRate.value
         if (endHr <= 0) return
-        mainHandler.postDelayed({
-            if (_measureState.value.isMeasuring) return@postDelayed
+        val r = Runnable {
+            hrRecoveryRunnable = null
+            if (_measureState.value.isMeasuring) return@Runnable
             probeOnWristAndRest { onWrist, afterHr ->
                 if (onWrist && afterHr > 0 && endHr > afterHr) {
                     val drop = endHr - afterHr
@@ -1058,6 +1102,8 @@ class SamsungSensorManager(
                     onSamplesQueued()
                 }
             }
-        }, 60_000L)
+        }
+        hrRecoveryRunnable = r
+        mainHandler.postDelayed(r, 60_000L)
     }
 }

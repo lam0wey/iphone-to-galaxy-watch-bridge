@@ -75,7 +75,7 @@ struct ExtendedHealthMetrics {
 }
 
 struct DailyMetricPoint: Identifiable {
-    let id: Date
+    let id: String
     let date: Date
     let label: String
     let value: Double
@@ -793,28 +793,100 @@ final class HealthKitManager: ObservableObject {
         return ext
     }
 
-    private func computeAnalyticsLocked() -> HealthAnalyticsSnapshot {
-        let cal = Calendar.current
-        let todayStart = cal.startOfDay(for: Date())
+    private static let weekdayFormatter: DateFormatter = {
         let df = DateFormatter()
         df.locale = Locale(identifier: "ru_RU")
         df.dateFormat = "EE"
+        return df
+    }()
 
-        var snap = HealthAnalyticsSnapshot()
-        let allSamples = Array(localSamples.values)
+    private func computeAnalyticsLocked() -> HealthAnalyticsSnapshot {
+        let cal = Calendar.current
+        let todayStart = cal.startOfDay(for: Date())
+        let todayStartMs = Int64(todayStart.timeIntervalSince1970 * 1000)
+        let windowStartMs = Int64((cal.date(byAdding: .day, value: -6, to: todayStart) ?? todayStart).timeIntervalSince1970 * 1000)
+        let cutoff48h = Int64(Date().addingTimeInterval(-48 * 3600).timeIntervalSince1970 * 1000)
+        let cutoff7d = todayStartMs - 7 * 86_400_000
+        let cutoff14d = todayStartMs - 14 * 86_400_000
+
+        var dayDates: [Date] = []
+        var dayLabels: [String] = []
+        var daySteps = [Double](repeating: 0, count: 7)
+        var dayHrvSum = [Double](repeating: 0, count: 7)
+        var dayHrvCnt = [Int](repeating: 0, count: 7)
+        var daySpo2Sum = [Double](repeating: 0, count: 7)
+        var daySpo2Cnt = [Int](repeating: 0, count: 7)
+        var dayTempSum = [Double](repeating: 0, count: 7)
+        var dayTempCnt = [Int](repeating: 0, count: 7)
+        var daySleepRaw = [[(Int64, Int64)]](repeating: [], count: 7)
 
         for offset in -6...0 {
-            guard let dayDate = cal.date(byAdding: .day, value: offset, to: todayStart),
-                  let nextDay = cal.date(byAdding: .day, value: 1, to: dayDate) else { continue }
-            let dayStartMs = Int64(dayDate.timeIntervalSince1970 * 1000)
-            let dayEndMs = Int64(nextDay.timeIntervalSince1970 * 1000)
-            let label = df.string(from: dayDate).capitalized
+            let d = cal.date(byAdding: .day, value: offset, to: todayStart) ?? todayStart
+            dayDates.append(d)
+            dayLabels.append(Self.weekdayFormatter.string(from: d).capitalized)
+        }
 
-            // Sleep intervals ending on this day
-            let rawSleep = allSamples
-                .filter { $0.metric == "sleep" && $0.endMs >= dayStartMs && $0.endMs < dayEndMs && $0.endMs > $0.startMs }
-                .map { ($0.startMs, $0.endMs) }
-                .sorted { $0.0 < $1.0 }
+        var hrSamples48h: [IncomingHealthSample] = []
+        var allHrAndHrv: [IncomingHealthSample] = []
+        var recent7Hrs: [Double] = []
+        var prev7Hrs: [Double] = []
+        var cur7Steps: Double = 0
+        var prev7Steps: Double = 0
+        var cur7Hrv: [Double] = []
+        var prev7Hrv: [Double] = []
+        var latestHrr: IncomingHealthSample?
+        var discreteSamples: [IncomingHealthSample] = []
+        let discreteMetrics: Set<String> = ["heart_rate", "spo2", "hrv", "skin_temp", "ambient_temp", "eda", "sleep", "hr_recovery"]
+
+        // Single O(N) pass over all samples
+        for s in localSamples.values {
+            if discreteMetrics.contains(s.metric) {
+                discreteSamples.append(s)
+            }
+            if s.metric == "hr_recovery" && s.value > 0 {
+                if latestHrr == nil || s.startMs > latestHrr!.startMs { latestHrr = s }
+            }
+            if s.metric == "sleep" && s.endMs > s.startMs && s.endMs >= windowStartMs {
+                let idx = Int((s.endMs - windowStartMs) / 86_400_000)
+                if idx >= 0 && idx < 7 {
+                    daySleepRaw[idx].append((s.startMs, s.endMs))
+                }
+            }
+            if s.metric == "heart_rate" && s.value > 0 {
+                allHrAndHrv.append(s)
+                if s.startMs >= cutoff48h { hrSamples48h.append(s) }
+                if s.value >= 35 {
+                    if s.startMs >= cutoff7d && s.startMs < todayStartMs { recent7Hrs.append(s.value) }
+                    else if s.startMs >= cutoff14d && s.startMs < cutoff7d { prev7Hrs.append(s.value) }
+                }
+            } else if s.metric == "hrv" && s.value > 0 {
+                allHrAndHrv.append(s)
+                if s.startMs >= cutoff7d && s.startMs < todayStartMs { cur7Hrv.append(s.value) }
+                else if s.startMs >= cutoff14d && s.startMs < cutoff7d { prev7Hrv.append(s.value) }
+            } else if s.metric == "steps" {
+                if s.startMs >= cutoff7d && s.startMs < todayStartMs { cur7Steps += s.value }
+                else if s.startMs >= cutoff14d && s.startMs < cutoff7d { prev7Steps += s.value }
+            }
+
+            if s.startMs >= windowStartMs {
+                let idx = Int((s.startMs - windowStartMs) / 86_400_000)
+                if idx >= 0 && idx < 7 {
+                    switch s.metric {
+                    case "steps": daySteps[idx] += s.value
+                    case "hrv" where s.value > 0: dayHrvSum[idx] += s.value; dayHrvCnt[idx] += 1
+                    case "spo2" where s.value > 0: daySpo2Sum[idx] += s.value; daySpo2Cnt[idx] += 1
+                    case "skin_temp" where s.value > 20: dayTempSum[idx] += s.value; dayTempCnt[idx] += 1
+                    default: break
+                    }
+                }
+            }
+        }
+
+        var snap = HealthAnalyticsSnapshot()
+        for idx in 0..<7 {
+            let d = dayDates[idx]
+            let label = dayLabels[idx]
+            let rawSleep = daySleepRaw[idx].sorted { $0.0 < $1.0 }
             var mergedSleep: [(Int64, Int64)] = []
             for iv in rawSleep {
                 if let last = mergedSleep.last, iv.0 <= last.1 {
@@ -828,11 +900,10 @@ final class HealthKitManager: ObservableObject {
             var sleepHrs: [Double] = []
             var sleepHrvs: [Double] = []
             if !mergedSleep.isEmpty {
-                for s in allSamples where s.metric == "heart_rate" || s.metric == "hrv" {
-                    let inSleep = mergedSleep.contains { s.startMs >= $0.0 && s.startMs <= $0.1 }
-                    if inSleep {
-                        if s.metric == "heart_rate" && s.value > 0 { sleepHrs.append(s.value) }
-                        if s.metric == "hrv" && s.value > 0 { sleepHrvs.append(s.value) }
+                for s in allHrAndHrv {
+                    if mergedSleep.contains(where: { s.startMs >= $0.0 && s.startMs <= $0.1 }) {
+                        if s.metric == "heart_rate" { sleepHrs.append(s.value) }
+                        else if s.metric == "hrv" { sleepHrvs.append(s.value) }
                     }
                 }
             }
@@ -848,31 +919,16 @@ final class HealthKitManager: ObservableObject {
                 let hrScore: Double = avgSleepHr == 0 ? 12.0 : (avgSleepHr <= 65 ? 15.0 : (avgSleepHr <= 75 ? 12.0 : 8.0))
                 quality = min(Int(durScore + hrvScore + hrScore), 100)
             }
-            snap.sleepDays.append(SleepDayStat(
-                id: dayDate,
-                date: dayDate,
-                label: label,
-                minutes: sleepMins,
-                qualityScore: quality,
-                avgHr: avgSleepHr,
-                avgHrv: avgSleepHrv
-            ))
-
-            let daySamples = allSamples.filter { $0.startMs >= dayStartMs && $0.startMs < dayEndMs }
-            let steps = daySamples.filter { $0.metric == "steps" }.reduce(0.0) { $0 + $1.value }
-            snap.stepsDays.append(DailyMetricPoint(id: dayDate, date: dayDate, label: label, value: steps))
-
-            let hrvs = daySamples.filter { $0.metric == "hrv" && $0.value > 0 }.map(\.value)
-            if !hrvs.isEmpty {
-                snap.hrvDays.append(DailyMetricPoint(id: dayDate, date: dayDate, label: label, value: hrvs.reduce(0, +) / Double(hrvs.count)))
+            snap.sleepDays.append(SleepDayStat(id: d, date: d, label: label, minutes: sleepMins, qualityScore: quality, avgHr: avgSleepHr, avgHrv: avgSleepHrv))
+            snap.stepsDays.append(DailyMetricPoint(id: "steps_\(idx)", date: d, label: label, value: daySteps[idx]))
+            if dayHrvCnt[idx] > 0 {
+                snap.hrvDays.append(DailyMetricPoint(id: "hrv_\(idx)", date: d, label: label, value: dayHrvSum[idx] / Double(dayHrvCnt[idx])))
             }
-            let spo2s = daySamples.filter { $0.metric == "spo2" && $0.value > 0 }.map(\.value)
-            if !spo2s.isEmpty {
-                snap.spo2Days.append(DailyMetricPoint(id: dayDate, date: dayDate, label: label, value: spo2s.reduce(0, +) / Double(spo2s.count)))
+            if daySpo2Cnt[idx] > 0 {
+                snap.spo2Days.append(DailyMetricPoint(id: "spo2_\(idx)", date: d, label: label, value: daySpo2Sum[idx] / Double(daySpo2Cnt[idx])))
             }
-            let temps = daySamples.filter { $0.metric == "skin_temp" && $0.value > 20 }.map(\.value)
-            if !temps.isEmpty {
-                snap.tempDays.append(DailyMetricPoint(id: dayDate, date: dayDate, label: label, value: temps.reduce(0, +) / Double(temps.count)))
+            if dayTempCnt[idx] > 0 {
+                snap.tempDays.append(DailyMetricPoint(id: "temp_\(idx)", date: d, label: label, value: dayTempSum[idx] / Double(dayTempCnt[idx])))
             }
         }
 
@@ -886,41 +942,27 @@ final class HealthKitManager: ObservableObject {
             snap.avgSteps = Int(validSteps.reduce(0.0) { $0 + $1.value } / Double(validSteps.count))
         }
 
-        let cutoff48h = Int64(Date().addingTimeInterval(-48 * 3600).timeIntervalSince1970 * 1000)
-        snap.hrPoints = allSamples
-            .filter { $0.metric == "heart_rate" && $0.value > 0 && $0.startMs >= cutoff48h }
+        snap.hrPoints = hrSamples48h
             .sorted { $0.startMs < $1.startMs }
             .suffix(60)
             .map { s in
                 let d = Date(timeIntervalSince1970: Double(s.startMs) / 1000.0)
-                return DailyMetricPoint(id: d, date: d, label: "", value: s.value)
+                return DailyMetricPoint(id: s.syncId, date: d, label: "", value: s.value)
             }
 
-        let discreteMetrics: Set<String> = ["heart_rate", "spo2", "hrv", "skin_temp", "ambient_temp", "eda", "sleep", "hr_recovery"]
-        snap.recentSamples = allSamples
-            .filter { discreteMetrics.contains($0.metric) }
+        snap.recentSamples = discreteSamples
             .sorted { $0.startMs > $1.startMs }
             .prefix(80)
             .map { $0 }
 
-        // Resting HR (lowest 20% of HR samples in last 7 days)
-        let cutoff7d = Int64(Date().addingTimeInterval(-7 * 86400).timeIntervalSince1970 * 1000)
-        let cutoff14d = Int64(Date().addingTimeInterval(-14 * 86400).timeIntervalSince1970 * 1000)
-        let recent7Hrs = allSamples
-            .filter { $0.metric == "heart_rate" && $0.value >= 35 && $0.startMs >= cutoff7d }
-            .map(\.value)
-            .sorted()
         if !recent7Hrs.isEmpty {
-            let takeCount = max(recent7Hrs.count / 5, 1)
-            snap.restingHrBpm = Int(recent7Hrs.prefix(takeCount).reduce(0, +) / Double(takeCount))
+            let sorted7 = recent7Hrs.sorted()
+            let takeCount = max(sorted7.count / 5, 1)
+            snap.restingHrBpm = Int(sorted7.prefix(takeCount).reduce(0, +) / Double(takeCount))
         }
-
-        // Latest HR Recovery
-        if let hrr = allSamples.filter({ $0.metric == "hr_recovery" && $0.value > 0 }).max(by: { $0.startMs < $1.startMs }) {
+        if let hrr = latestHrr {
             snap.latestHrRecoveryBpm = Int(hrr.value)
         }
-
-        // VO2 Max estimate (Uth-Sorensen + age from UserDefaults)
         if snap.restingHrBpm > 0 {
             let savedAge = UserDefaults.standard.integer(forKey: "bridge_profile_age")
             let age = savedAge > 0 ? savedAge : 25
@@ -935,29 +977,20 @@ final class HealthKitManager: ObservableObject {
             }
         }
 
-        // Trends: last 7 days vs previous 7 days
-        let prev7Hrs = allSamples
-            .filter { $0.metric == "heart_rate" && $0.value >= 35 && $0.startMs >= cutoff14d && $0.startMs < cutoff7d }
-            .map(\.value)
-            .sorted()
         if snap.restingHrBpm > 0 && !prev7Hrs.isEmpty {
-            let prevRest = Int(prev7Hrs.prefix(max(prev7Hrs.count / 5, 1)).reduce(0, +) / Double(max(prev7Hrs.count / 5, 1)))
+            let sortedPrev = prev7Hrs.sorted()
+            let prevRest = Int(sortedPrev.prefix(max(sortedPrev.count / 5, 1)).reduce(0, +) / Double(max(sortedPrev.count / 5, 1)))
             let diff = snap.restingHrBpm - prevRest
             if abs(diff) >= 2 {
                 snap.trends.append(HealthTrendItem(
                     id: "rhr",
                     title: "Пульс покоя",
-                    detail: diff < 0
-                        ? "За 7 дней снизился на \(-diff) уд/мин"
-                        : "За 7 дней вырос на \(diff) уд/мин",
+                    detail: diff < 0 ? "За 7 дней снизился на \(-diff) уд/мин" : "За 7 дней вырос на \(diff) уд/мин",
                     isPositive: diff < 0,
                     isUp: diff > 0
                 ))
             }
         }
-
-        let prev7Steps = allSamples.filter { $0.metric == "steps" && $0.startMs >= cutoff14d && $0.startMs < cutoff7d }.reduce(0.0) { $0 + $1.value }
-        let cur7Steps = allSamples.filter { $0.metric == "steps" && $0.startMs >= cutoff7d }.reduce(0.0) { $0 + $1.value }
         if prev7Steps >= 1000 && cur7Steps > 0 {
             let pct = Int(((cur7Steps - prev7Steps) / prev7Steps) * 100.0)
             if abs(pct) >= 5 {
@@ -970,9 +1003,6 @@ final class HealthKitManager: ObservableObject {
                 ))
             }
         }
-
-        let prev7Hrv = allSamples.filter { $0.metric == "hrv" && $0.value > 0 && $0.startMs >= cutoff14d && $0.startMs < cutoff7d }.map(\.value)
-        let cur7Hrv = allSamples.filter { $0.metric == "hrv" && $0.value > 0 && $0.startMs >= cutoff7d }.map(\.value)
         if !prev7Hrv.isEmpty && !cur7Hrv.isEmpty {
             let pAvg = prev7Hrv.reduce(0, +) / Double(prev7Hrv.count)
             let cAvg = cur7Hrv.reduce(0, +) / Double(cur7Hrv.count)

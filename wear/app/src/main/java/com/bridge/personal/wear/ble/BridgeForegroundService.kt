@@ -337,15 +337,18 @@ class BridgeForegroundService : Service() {
     }
 
     fun startWorkout(type: String) {
+        samsungSensorManager.cancelHrRecoveryCheck()
         healthManager.startWorkout(type)
         samsungSensorManager.startWorkoutSweatLoss(type)
     }
 
-    fun stopWorkout() {
+    fun stopWorkout(measureRecovery: Boolean = true) {
         isAutoWorkout = false
         healthManager.stopWorkout()
         samsungSensorManager.stopWorkoutSweatLoss()
-        samsungSensorManager.scheduleHrRecoveryCheck()
+        if (measureRecovery && !isWatchCharging()) {
+            samsungSensorManager.scheduleHrRecoveryCheck()
+        }
     }
 
     private fun isLowBattery(): Boolean = lastReportedBatteryPct in 1..14 && !isWatchCharging()
@@ -370,7 +373,7 @@ class BridgeForegroundService : Service() {
                 samsungSensorManager.stopActiveMeasurement()
             }
             if (BridgeRepository.isWorkoutActive.value) {
-                stopWorkout()
+                stopWorkout(measureRecovery = false)
             }
             return
         }
@@ -439,7 +442,8 @@ class BridgeForegroundService : Service() {
                     }
                 }
             }
-        } else if (!samsungSensorManager.isSleepTracking.value && !samsungSensorManager.ecoModeEnabled && hour in 10..20 && (lastReportedBatteryPct < 0 || lastReportedBatteryPct >= 20)) {
+        }
+        if (!samsungSensorManager.isSleepTracking.value && !samsungSensorManager.ecoModeEnabled && hour in 10..20 && (lastReportedBatteryPct < 0 || lastReportedBatteryPct >= 20)) {
             if (now - BridgeRepository.lastStepActivityMs >= 60 * 60_000L && now - lastSedentaryAlertMs >= 60 * 60_000L) {
                 lastSedentaryAlertMs = now
                 triggerShortVibration(longArrayOf(0, 80, 100, 80))
@@ -614,6 +618,9 @@ class BridgeForegroundService : Service() {
                 val arr: JSONArray = obj.optJSONArray("syncIds") ?: return
                 val ids = List(arr.length()) { idx -> arr.getString(idx) }
                 healthQueue.markAcked(ids)
+                if (ids.size >= 50) {
+                    flushHealthQueue()
+                }
             }
             PacketType.HEALTH_SUMMARY -> {
                 val obj = JSONObject(String(frame.payload, Charsets.UTF_8))
