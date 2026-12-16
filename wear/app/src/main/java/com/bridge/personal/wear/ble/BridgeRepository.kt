@@ -61,6 +61,9 @@ object BridgeRepository {
     private val _mutedBundleIds = MutableStateFlow<Set<String>>(emptySet())
     val mutedBundleIds: StateFlow<Set<String>> = _mutedBundleIds.asStateFlow()
 
+    private val _allowedBundleIds = MutableStateFlow<Set<String>>(emptySet())
+    val allowedBundleIds: StateFlow<Set<String>> = _allowedBundleIds.asStateFlow()
+
     private val _muteAll = MutableStateFlow(false)
     val muteAll: StateFlow<Boolean> = _muteAll.asStateFlow()
 
@@ -123,17 +126,28 @@ object BridgeRepository {
             _muteAll.value = muted
             return
         }
-        _mutedBundleIds.update { current ->
-            if (muted) current + bundleId else current - bundleId
+        if (muted) {
+            _mutedBundleIds.update { it + bundleId }
+            _allowedBundleIds.update { it - bundleId }
+        } else {
+            _mutedBundleIds.update { it - bundleId }
+            _allowedBundleIds.update { it + bundleId }
         }
     }
 
-    fun isMuted(bundleId: String): Boolean = _muteAll.value || _mutedBundleIds.value.contains(bundleId)
+    fun isMuted(bundleId: String): Boolean {
+        return if (_muteAll.value) {
+            !_allowedBundleIds.value.contains(bundleId)
+        } else {
+            _mutedBundleIds.value.contains(bundleId)
+        }
+    }
 
     fun loadMutePrefs(context: Context) {
         val prefs = context.getSharedPreferences("bridge_mute_prefs", Context.MODE_PRIVATE)
         _muteAll.value = prefs.getBoolean("mute_all", false)
         _mutedBundleIds.value = prefs.getStringSet("muted_ids", emptySet()) ?: emptySet()
+        _allowedBundleIds.value = prefs.getStringSet("allowed_ids", emptySet()) ?: emptySet()
         _discoveredBundleIds.value = prefs.getStringSet("discovered_ids", emptySet()) ?: emptySet()
     }
 
@@ -142,6 +156,7 @@ object BridgeRepository {
             .edit()
             .putBoolean("mute_all", _muteAll.value)
             .putStringSet("muted_ids", _mutedBundleIds.value)
+            .putStringSet("allowed_ids", _allowedBundleIds.value)
             .putStringSet("discovered_ids", _discoveredBundleIds.value)
             .apply()
     }

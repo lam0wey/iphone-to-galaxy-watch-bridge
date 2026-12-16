@@ -142,6 +142,12 @@ struct ControlTabView: View {
             }
             .disabled(!bridge.l2capReady)
 
+            if bridge.muteAll {
+                Text("Все приложения (включая новые) замьючены. Включите ползунки для тех, от кого хотите получать уведомления:")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Divider().overlay(Color.white.opacity(0.12))
 
             TextField("Поиск среди всех приложений...", text: $muteSearchQuery)
@@ -152,8 +158,18 @@ struct ControlTabView: View {
 
             ForEach(filteredMuteApps, id: \.id) { app in
                 Toggle(isOn: Binding(
-                    get: { bridge.mutedBundleIds.contains(app.id) },
-                    set: { muted in bridge.setMuteRule(bundleId: app.id, muted: muted) }
+                    get: {
+                        bridge.muteAll
+                            ? bridge.allowedBundleIds.contains(app.id)
+                            : bridge.mutedBundleIds.contains(app.id)
+                    },
+                    set: { isOn in
+                        if bridge.muteAll {
+                            bridge.setMuteRule(bundleId: app.id, muted: !isOn)
+                        } else {
+                            bridge.setMuteRule(bundleId: app.id, muted: isOn)
+                        }
+                    }
                 )) {
                     HStack(spacing: 10) {
                         Image(systemName: app.icon)
@@ -172,8 +188,7 @@ struct ControlTabView: View {
                         }
                     }
                 }
-                .disabled(!bridge.l2capReady || bridge.muteAll)
-                .opacity(bridge.muteAll ? 0.5 : 1.0)
+                .disabled(!bridge.l2capReady)
             }
 
             HStack {

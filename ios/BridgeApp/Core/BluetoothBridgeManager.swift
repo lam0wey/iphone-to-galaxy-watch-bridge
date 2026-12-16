@@ -43,6 +43,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     @Published private(set) var logs: [String] = []
     @Published var alarms: [BridgeAlarm] = []
     @Published var mutedBundleIds: Set<String> = []
+    @Published var allowedBundleIds: Set<String> = []
     @Published var muteAll: Bool = false
     @Published private(set) var discoveredBundleIds: Set<String> = []
     @Published private(set) var watchFreeStorageMb: Int = -1
@@ -76,6 +77,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     private let lastWatchUuidKey = "bridge_last_watch_uuid"
     private let muteAllDefaultsKey = "bridge_mute_all_v1"
     private let mutedIdsDefaultsKey = "bridge_muted_ids_v1"
+    private let allowedIdsDefaultsKey = "bridge_allowed_ids_v1"
     private let discoveredIdsDefaultsKey = "bridge_discovered_ids_v1"
     private let watchTimeoutDefaultsKey = "bridge_watch_timeout_ms"
 
@@ -247,12 +249,14 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
         }
         if muted {
             mutedBundleIds.insert(bundleId)
+            allowedBundleIds.remove(bundleId)
         } else {
             mutedBundleIds.remove(bundleId)
+            allowedBundleIds.insert(bundleId)
         }
         saveMuteRules()
         sendJsonFrame(type: .muteRule, dict: ["bundleId": bundleId, "muted": muted])
-        log("\(muted ? "Muted" : "Unmuted") \(bundleId)")
+        log("\(muted ? "Muted" : "Allowed") \(bundleId)")
     }
 
     func setMuteAll(_ muted: Bool) {
@@ -267,6 +271,9 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
         if let arr = UserDefaults.standard.stringArray(forKey: mutedIdsDefaultsKey) {
             mutedBundleIds = Set(arr)
         }
+        if let allowed = UserDefaults.standard.stringArray(forKey: allowedIdsDefaultsKey) {
+            allowedBundleIds = Set(allowed)
+        }
         if let disc = UserDefaults.standard.stringArray(forKey: discoveredIdsDefaultsKey) {
             discoveredBundleIds = Set(disc)
         }
@@ -275,12 +282,16 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     private func saveMuteRules() {
         UserDefaults.standard.set(muteAll, forKey: muteAllDefaultsKey)
         UserDefaults.standard.set(Array(mutedBundleIds), forKey: mutedIdsDefaultsKey)
+        UserDefaults.standard.set(Array(allowedBundleIds), forKey: allowedIdsDefaultsKey)
     }
 
     private func syncMuteRulesToWatch() {
         sendJsonFrame(type: .muteRule, dict: ["bundleId": "*", "muted": muteAll])
         for id in mutedBundleIds {
             sendJsonFrame(type: .muteRule, dict: ["bundleId": id, "muted": true])
+        }
+        for id in allowedBundleIds {
+            sendJsonFrame(type: .muteRule, dict: ["bundleId": id, "muted": false])
         }
     }
 
@@ -590,8 +601,10 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
                     muteAll = muted
                 } else if muted {
                     mutedBundleIds.insert(bundleId)
+                    allowedBundleIds.remove(bundleId)
                 } else {
                     mutedBundleIds.remove(bundleId)
+                    allowedBundleIds.insert(bundleId)
                 }
                 saveMuteRules()
             }
