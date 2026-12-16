@@ -611,7 +611,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
                 } else if pct < 95 {
                     notifiedFullCharge = false
                 }
-                if pct in 1...15 && !charging && !notifiedLowBattery {
+                if (1...15).contains(pct) && !charging && !notifiedLowBattery {
                     notifiedLowBattery = true
                     postLocalNotification(title: "Низкий заряд Galaxy Watch 7", body: "Осталось \(pct)%. Поставьте часы на зарядку.")
                 } else if pct >= 25 || charging {
