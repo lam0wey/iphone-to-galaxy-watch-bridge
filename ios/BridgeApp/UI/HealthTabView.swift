@@ -12,6 +12,8 @@ struct HealthTabView: View {
                 VStack(spacing: 16) {
                     activityRingsCard
                     allMetricsGridCard
+                    ecgCard
+                    biaCard
                     heartAndWorkoutsCard
                     syncCard
                 }
@@ -220,6 +222,58 @@ struct HealthTabView: View {
         }
     }
 
+    private var ecgCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("ЭКГ (BioActive)", systemImage: "waveform.path.ecg")
+                    .font(.headline)
+                    .foregroundStyle(.red)
+                Spacer()
+                if let ecg = bridge.healthKit.latestEcg {
+                    let date = Date(timeIntervalSince1970: Double(ecg.timestampMs) / 1000.0)
+                    Text(date.formatted(date: .omitted, time: .shortened))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if let ecg = bridge.healthKit.latestEcg, ecg.samplesMv.count > 2 {
+                EcgWaveformView(samples: ecg.samplesMv)
+                    .frame(height: 110)
+                    .background(Color.red.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            } else {
+                Text("Откройте «Здоровье → ЭКГ» на Galaxy Watch 7 и приложите палец к верхней кнопке на 15 секунд.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(18)
+        .liquidGlass(cornerRadius: 24)
+    }
+
+    private var biaCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Состав тела (BIA)", systemImage: "figure.stand")
+                .font(.headline)
+                .foregroundStyle(.blue)
+
+            if let bia = bridge.healthKit.latestBia {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                    metricBox(title: "Жир", value: String(format: "%.1f%%", bia.bodyFatRatio), sub: "Body Fat", icon: "drop.fill", color: .orange)
+                    metricBox(title: "Мышцы", value: String(format: "%.1f кг", bia.skeletalMuscleMass), sub: "Skeletal", icon: "figure.strengthtraining.traditional", color: .green)
+                    metricBox(title: "Вода", value: String(format: "%.1f кг", bia.totalBodyWater), sub: "Body Water", icon: "humidity.fill", color: .cyan)
+                    metricBox(title: "Метаболизм", value: "\(Int(bia.basalMetabolicRate))", sub: "ккал/день", icon: "flame.fill", color: .red)
+                }
+            } else {
+                Text("Запустите замер «BIA» на часах и приложите 2 пальца к обеим кнопкам.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(18)
+        .liquidGlass(cornerRadius: 24)
+    }
+
     private var heartAndWorkoutsCard: some View {
         let workouts = bridge.healthKit.extended.recentWorkouts.isEmpty
             ? bridge.recentWorkouts
@@ -275,5 +329,32 @@ struct HealthTabView: View {
             return String(format: "%.2f км", Double(meters) / 1000.0)
         }
         return "\(meters) м"
+    }
+}
+
+struct EcgWaveformView: View {
+    let samples: [Double]
+
+    var body: some View {
+        GeometryReader { geo in
+            let minVal = samples.min() ?? -1
+            let maxVal = samples.max() ?? 1
+            let span = max(maxVal - minVal, 0.001)
+
+            Path { path in
+                for (index, value) in samples.enumerated() {
+                    let x = geo.size.width * CGFloat(index) / CGFloat(max(samples.count - 1, 1))
+                    let normY = (value - minVal) / span
+                    let y = geo.size.height * (1.0 - CGFloat(normY) * 0.8 - 0.1)
+                    if index == 0 {
+                        path.move(to: CGPoint(x: x, y: y))
+                    } else {
+                        path.addLine(to: CGPoint(x: x, y: y))
+                    }
+                }
+            }
+            .stroke(Color.red, style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+        }
+        .padding(8)
     }
 }

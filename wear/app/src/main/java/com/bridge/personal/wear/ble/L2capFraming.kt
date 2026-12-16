@@ -19,6 +19,8 @@ object PacketType {
     const val HEALTH_ACK: Byte = 0x11
     const val HEALTH_SUMMARY: Byte = 0x12
     const val WORKOUT_RECORD: Byte = 0x13
+    const val ECG_RECORD: Byte = 0x14
+    const val BIA_RECORD: Byte = 0x15
 
     const val PHOTO_META: Byte = 0x20
     const val PHOTO_CHUNK: Byte = 0x21

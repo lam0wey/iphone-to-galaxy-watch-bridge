@@ -564,6 +564,18 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
                 syncHealthSummaryToWatch()
                 log("Saved workout: \(record.type)")
             }
+        case .ecgRecord:
+            if let ecg = try? JSONDecoder().decode(EcgRecord.self, from: frame.payload) {
+                healthKit.ingestEcg(ecg)
+                lastSyncDate = Date()
+                log("Received ECG (\(ecg.samplesMv.count) pts)")
+            }
+        case .biaRecord:
+            if let bia = try? JSONDecoder().decode(BiaRecord.self, from: frame.payload) {
+                healthKit.ingestBia(bia)
+                lastSyncDate = Date()
+                log("Received BIA body composition")
+            }
         case .deviceStatus:
             if let obj = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any] {
                 watchFreeStorageMb = obj["freeStorageMb"] as? Int ?? -1

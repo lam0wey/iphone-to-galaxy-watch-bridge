@@ -19,6 +19,7 @@ import androidx.compose.material.icons.rounded.DirectionsRun
 import androidx.compose.material.icons.rounded.DirectionsWalk
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FitnessCenter
+import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -44,6 +45,8 @@ fun HealthScreen(onBack: () -> Unit) {
     val spo2 by BridgeRepository.latestSpO2.collectAsState()
     val workoutActive by BridgeRepository.isWorkoutActive.collectAsState()
     val workoutType by BridgeRepository.activeWorkoutType.collectAsState()
+    val sensorMgr = BridgeForegroundService.activeInstance?.samsungSensorManager
+    val measureState by (sensorMgr?.measureState?.collectAsState() ?: remember { androidx.compose.runtime.mutableStateOf(com.bridge.personal.wear.health.SensorMeasureState()) })
 
     val stepProgress = (summary.totalSteps / 10_000f).coerceIn(0f, 1f)
 
@@ -166,6 +169,61 @@ fun HealthScreen(onBack: () -> Unit) {
                         ) {
                             Icon(Icons.Rounded.DirectionsBike, contentDescription = "Вело", tint = Color.White)
                         }
+                    }
+                }
+            }
+        }
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text("BioActive Датчики", style = MaterialTheme.typography.caption2, color = WatchColors.AccentBlue)
+                if (measureState.statusText.isNotBlank()) {
+                    Text(
+                        text = measureState.statusText,
+                        style = MaterialTheme.typography.caption2,
+                        color = if (measureState.isMeasuring) WatchColors.AccentAmber else WatchColors.AccentGreen
+                    )
+                }
+                if (measureState.isMeasuring) {
+                    Button(
+                        onClick = { sensorMgr?.stopActiveMeasurement() },
+                        colors = ButtonDefaults.primaryButtonColors(backgroundColor = WatchColors.AccentRed),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Стоп (${measureState.activeSensor})") }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = { sensorMgr?.measureEcg() },
+                            colors = ButtonDefaults.secondaryButtonColors(backgroundColor = WatchColors.SurfaceCard),
+                            modifier = Modifier.weight(1f).height(36.dp)
+                        ) { Text("ЭКГ", style = MaterialTheme.typography.caption2) }
+                        Button(
+                            onClick = { sensorMgr?.measureBia() },
+                            colors = ButtonDefaults.secondaryButtonColors(backgroundColor = WatchColors.SurfaceCard),
+                            modifier = Modifier.weight(1f).height(36.dp)
+                        ) { Text("BIA", style = MaterialTheme.typography.caption2) }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = { sensorMgr?.measureSpO2() },
+                            colors = ButtonDefaults.secondaryButtonColors(backgroundColor = WatchColors.SurfaceCard),
+                            modifier = Modifier.weight(1f).height(36.dp)
+                        ) { Text("SpO2", style = MaterialTheme.typography.caption2) }
+                        Button(
+                            onClick = { sensorMgr?.measureSkinTemp() },
+                            colors = ButtonDefaults.secondaryButtonColors(backgroundColor = WatchColors.SurfaceCard),
+                            modifier = Modifier.weight(1f).height(36.dp)
+                        ) { Text("Темп", style = MaterialTheme.typography.caption2) }
+                        Button(
+                            onClick = { sensorMgr?.measureHrv() },
+                            colors = ButtonDefaults.secondaryButtonColors(backgroundColor = WatchColors.SurfaceCard),
+                            modifier = Modifier.weight(1f).height(36.dp)
+                        ) { Text("HRV", style = MaterialTheme.typography.caption2) }
                     }
                 }
             }

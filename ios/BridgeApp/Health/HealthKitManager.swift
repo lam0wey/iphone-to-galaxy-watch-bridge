@@ -26,6 +26,22 @@ struct DailyHealthSummary: Codable {
     let updatedAtMs: Int64
 }
 
+struct EcgRecord: Codable, Identifiable {
+    var id: Int64 { timestampMs }
+    let timestampMs: Int64
+    let durationSec: Int
+    let samplesMv: [Double]
+}
+
+struct BiaRecord: Codable, Identifiable {
+    var id: Int64 { timestampMs }
+    let timestampMs: Int64
+    let bodyFatRatio: Double
+    let skeletalMuscleMass: Double
+    let totalBodyWater: Double
+    let basalMetabolicRate: Double
+}
+
 struct ExtendedHealthMetrics {
     var latestHeartRate: Int = 0
     var minHeartRate: Int = 0
@@ -51,6 +67,8 @@ final class HealthKitManager: ObservableObject {
         updatedAtMs: 0
     )
     @Published private(set) var extended = ExtendedHealthMetrics()
+    @Published private(set) var latestEcg: EcgRecord?
+    @Published private(set) var latestBia: BiaRecord?
     @Published private(set) var pendingBufferCount = 0
 
     private let store = HKHealthStore()
@@ -263,6 +281,20 @@ final class HealthKitManager: ObservableObject {
         }
     }
 
+    func ingestEcg(_ record: EcgRecord) {
+        bufferQueue.async {
+            DispatchQueue.main.async { self.latestEcg = record }
+            self.pruneAndSaveLocalStoreLocked()
+        }
+    }
+
+    func ingestBia(_ record: BiaRecord) {
+        bufferQueue.async {
+            DispatchQueue.main.async { self.latestBia = record }
+            self.pruneAndSaveLocalStoreLocked()
+        }
+    }
+
     func refreshTodaySummary(completion: ((DailyHealthSummary) -> Void)?) {
         let (local, ext) = bufferQueue.sync {
             (computeLocalSummaryLocked(), computeExtendedMetricsLocked())
@@ -441,6 +473,8 @@ final class HealthKitManager: ObservableObject {
     private struct BufferPayload: Codable {
         let samples: [IncomingHealthSample]
         let workouts: [IncomingWorkoutRecord]
+        var latestEcg: EcgRecord?
+        var latestBia: BiaRecord?
     }
 
     private func savePendingBufferLocked() {
@@ -490,7 +524,12 @@ final class HealthKitManager: ObservableObject {
         let cutoffMs = Int64(Date().addingTimeInterval(-7 * 86400).timeIntervalSince1970 * 1000)
         localSamples = localSamples.filter { $0.value.startMs >= cutoffMs }
         localWorkouts = localWorkouts.filter { $0.value.startMs >= cutoffMs }
-        let payload = BufferPayload(samples: Array(localSamples.values), workouts: Array(localWorkouts.values))
+        let payload = BufferPayload(
+            samples: Array(localSamples.values),
+            workouts: Array(localWorkouts.values),
+            latestEcg: latestEcg,
+            latestBia: latestBia
+        )
         if let data = try? JSONEncoder().encode(payload) {
             try? data.write(to: localStoreURL, options: .completeFileProtectionUntilFirstUserAuthentication)
         }
@@ -502,6 +541,12 @@ final class HealthKitManager: ObservableObject {
                   let payload = try? JSONDecoder().decode(BufferPayload.self, from: data) else { return }
             localSamples = Dictionary(uniqueKeysWithValues: payload.samples.map { ($0.syncId, $0) })
             localWorkouts = Dictionary(uniqueKeysWithValues: payload.workouts.map { ($0.syncId, $0) })
+            let ecg = payload.latestEcg
+            let bia = payload.latestBia
+            DispatchQueue.main.async {
+                self.latestEcg = ecg
+                self.latestBia = bia
+            }
         }
     }
 

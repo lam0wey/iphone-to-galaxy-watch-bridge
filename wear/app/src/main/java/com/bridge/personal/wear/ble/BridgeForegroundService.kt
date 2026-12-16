@@ -42,6 +42,7 @@ import androidx.core.app.NotificationCompat
 import com.bridge.personal.wear.MainActivity
 import com.bridge.personal.wear.alarms.AlarmScheduler
 import com.bridge.personal.wear.health.HealthQueueStore
+import com.bridge.personal.wear.health.SamsungSensorManager
 import com.bridge.personal.wear.health.WearHealthManager
 import com.bridge.personal.wear.photos.PhotoReceiver
 import org.json.JSONArray
@@ -102,6 +103,8 @@ class BridgeForegroundService : Service() {
     private lateinit var photoReceiver: PhotoReceiver
     private lateinit var healthQueue: HealthQueueStore
     private lateinit var healthManager: WearHealthManager
+    lateinit var samsungSensorManager: SamsungSensorManager
+        private set
 
     private var findWatchRingtone: Ringtone? = null
     private var ancsRetryCount = 0
@@ -192,6 +195,14 @@ class BridgeForegroundService : Service() {
         )
         healthManager.startPassiveMonitoring()
 
+        samsungSensorManager = SamsungSensorManager(
+            context = this,
+            queueStore = healthQueue,
+            onSamplesQueued = { flushHealthQueue() },
+            onEcgCompleted = { ecgBytes -> sendL2capPacket(PacketType.ECG_RECORD, ecgBytes) },
+            onBiaCompleted = { biaBytes -> sendL2capPacket(PacketType.BIA_RECORD, biaBytes) }
+        )
+
         ancsClient = AncsClient(
             onNotificationAdded = { notif ->
                 if (notif.appId.isNotBlank() && BridgeRepository.recordDiscoveredApp(this, notif.appId)) {
@@ -249,6 +260,7 @@ class BridgeForegroundService : Service() {
         stopFindWatch()
         stopAdvertising()
         healthManager.stopPassiveMonitoring()
+        samsungSensorManager.disconnect()
         l2capServer?.stop()
         hidRemote?.stop()
         clientGatt?.close()
