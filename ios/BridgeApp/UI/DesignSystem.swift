@@ -37,6 +37,7 @@ struct LiquidGlassBackground: View {
                 .opacity(colorScheme == .dark ? 0.14 : 0.09)
                 .blur(radius: 75)
                 .offset(x: drift ? 28 : -28, y: -70)
+                .drawingGroup()
                 .ignoresSafeArea()
         }
         .onAppear {
@@ -91,12 +92,10 @@ struct LiquidGlassCard: ViewModifier {
                 }
             }
             .shadow(
-                color: geminiGlow
-                    ? GeminiPalette.blue.opacity(0.12)
-                    : Color.black.opacity(colorScheme == .dark ? 0.18 : 0.06),
-                radius: geminiGlow ? 10 : 12,
+                color: Color.black.opacity(colorScheme == .dark ? 0.16 : 0.05),
+                radius: 8,
                 x: 0,
-                y: 6
+                y: 4
             )
     }
 }

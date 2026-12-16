@@ -337,23 +337,46 @@ struct EcgWaveformView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let minVal = samples.min() ?? -1
-            let maxVal = samples.max() ?? 1
-            let span = max(maxVal - minVal, 0.001)
+            let sorted = samples.sorted()
+            let p2Idx = max(Int(Double(sorted.count - 1) * 0.02), 0)
+            let p98Idx = min(Int(Double(sorted.count - 1) * 0.98), max(sorted.count - 1, 0))
+            let minVal = sorted.isEmpty ? -1 : sorted[p2Idx]
+            let maxVal = sorted.isEmpty ? 1 : sorted[p98Idx]
+            let span = max(maxVal - minVal, 0.0001)
 
-            Path { path in
-                for (index, value) in samples.enumerated() {
-                    let x = geo.size.width * CGFloat(index) / CGFloat(max(samples.count - 1, 1))
-                    let normY = (value - minVal) / span
-                    let y = geo.size.height * (1.0 - CGFloat(normY) * 0.8 - 0.1)
-                    if index == 0 {
-                        path.move(to: CGPoint(x: x, y: y))
-                    } else {
-                        path.addLine(to: CGPoint(x: x, y: y))
+            ZStack {
+                // Subtle ECG grid
+                Path { grid in
+                    let cols = 10
+                    let rows = 4
+                    for c in 1..<cols {
+                        let x = geo.size.width * CGFloat(c) / CGFloat(cols)
+                        grid.move(to: CGPoint(x: x, y: 0))
+                        grid.addLine(to: CGPoint(x: x, y: geo.size.height))
+                    }
+                    for r in 1..<rows {
+                        let y = geo.size.height * CGFloat(r) / CGFloat(rows)
+                        grid.move(to: CGPoint(x: 0, y: y))
+                        grid.addLine(to: CGPoint(x: geo.size.width, y: y))
                     }
                 }
+                .stroke(Color.red.opacity(0.14), lineWidth: 0.5)
+
+                Path { path in
+                    for (index, value) in samples.enumerated() {
+                        let x = geo.size.width * CGFloat(index) / CGFloat(max(samples.count - 1, 1))
+                        let clamped = min(max(value, minVal), maxVal)
+                        let normY = (clamped - minVal) / span
+                        let y = geo.size.height * (1.0 - CGFloat(normY) * 0.82 - 0.09)
+                        if index == 0 {
+                            path.move(to: CGPoint(x: x, y: y))
+                        } else {
+                            path.addLine(to: CGPoint(x: x, y: y))
+                        }
+                    }
+                }
+                .stroke(Color.red, style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
             }
-            .stroke(Color.red, style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
         }
         .padding(8)
     }

@@ -183,11 +183,26 @@ fun HealthScreen(onBack: () -> Unit) {
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text("BioActive Датчики", style = MaterialTheme.typography.caption2, color = WatchColors.AccentBlue)
+                if (measureState.countdownSec > 0) {
+                    Text(
+                        text = "${measureState.countdownSec}",
+                        style = MaterialTheme.typography.display2,
+                        fontWeight = FontWeight.Bold,
+                        color = WatchColors.AccentAmber
+                    )
+                }
                 if (measureState.statusText.isNotBlank()) {
                     Text(
                         text = measureState.statusText,
                         style = MaterialTheme.typography.caption2,
                         color = if (measureState.isMeasuring) WatchColors.AccentAmber else WatchColors.AccentGreen
+                    )
+                }
+                if (measureState.hintText.isNotBlank() && measureState.isMeasuring) {
+                    Text(
+                        text = measureState.hintText,
+                        style = MaterialTheme.typography.caption3,
+                        color = WatchColors.TextSecondary
                     )
                 }
                 if (measureState.isMeasuring) {

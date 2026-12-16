@@ -1,6 +1,10 @@
 package com.bridge.personal.wear.health
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.os.VibrationEffect
+import android.os.VibratorManager
 import android.util.Log
 import com.bridge.personal.wear.ble.BridgeRepository
 import com.samsung.android.service.health.tracking.ConnectionListener
@@ -22,6 +26,8 @@ data class SensorMeasureState(
     val isMeasuring: Boolean = false,
     val activeSensor: String = "",
     val statusText: String = "",
+    val hintText: String = "",
+    val countdownSec: Int = 0,
     val progressPercent: Int = 0
 )
 
@@ -47,6 +53,8 @@ class SamsungSensorManager(
     private var activeTracker: HealthTracker? = null
     private var isServiceConnected = false
     private var pendingAction: (() -> Unit)? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var countdownToken = 0
 
     private val connectionListener = object : ConnectionListener {
         override fun onConnectionSuccess() {
@@ -84,9 +92,37 @@ class SamsungSensorManager(
     }
 
     fun stopActiveMeasurement() {
+        countdownToken++
+        mainHandler.removeCallbacksAndMessages(null)
         runCatching { activeTracker?.unsetEventListener() }
         activeTracker = null
         _measureState.value = SensorMeasureState()
+    }
+
+    private fun startWithCountdown(sensorName: String, hint: String, onReady: () -> Unit) {
+        stopActiveMeasurement()
+        val token = countdownToken
+        fun tick(sec: Int) {
+            if (token != countdownToken) return
+            if (sec > 0) {
+                _measureState.value = SensorMeasureState(
+                    isMeasuring = true,
+                    activeSensor = sensorName,
+                    statusText = "Старт через $sec...",
+                    hintText = hint,
+                    countdownSec = sec,
+                    progressPercent = 0
+                )
+                mainHandler.postDelayed({ tick(sec - 1) }, 1000L)
+            } else {
+                runCatching {
+                    val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
+                    vm.defaultVibrator.vibrate(VibrationEffect.createOneShot(60, VibrationEffect.DEFAULT_AMPLITUDE))
+                }
+                onReady()
+            }
+        }
+        tick(3)
     }
 
     fun disconnect() {
@@ -97,11 +133,12 @@ class SamsungSensorManager(
     }
 
     fun measureSpO2() {
-        ensureConnected {
-            stopActiveMeasurement()
-            val tracker = trackingService?.getHealthTracker(HealthTrackerType.SPO2_ON_DEMAND) ?: return@ensureConnected
-            activeTracker = tracker
-            _measureState.value = SensorMeasureState(true, "SpO2", "Не двигайте рукой...", 15)
+        val hint = "Держите руку неподвижно на уровне сердца"
+        startWithCountdown("SpO2", hint) {
+            ensureConnected {
+                val tracker = trackingService?.getHealthTracker(HealthTrackerType.SPO2_ON_DEMAND) ?: return@ensureConnected
+                activeTracker = tracker
+                _measureState.value = SensorMeasureState(true, "SpO2", "Замер SpO2...", hint, 0, 15)
 
             tracker.setEventListener(object : HealthTracker.TrackerEventListener {
                 override fun onDataReceived(list: MutableList<DataPoint>) {
@@ -124,14 +161,16 @@ class SamsungSensorManager(
                 }
             })
         }
+        }
     }
 
     fun measureSkinTemp() {
-        ensureConnected {
-            stopActiveMeasurement()
-            val tracker = trackingService?.getHealthTracker(HealthTrackerType.SKIN_TEMPERATURE_ON_DEMAND) ?: return@ensureConnected
-            activeTracker = tracker
-            _measureState.value = SensorMeasureState(true, "Температура", "Замер температуры...", 30)
+        val hint = "Не снимайте часы, держите руку ровно"
+        startWithCountdown("Температура", hint) {
+            ensureConnected {
+                val tracker = trackingService?.getHealthTracker(HealthTrackerType.SKIN_TEMPERATURE_ON_DEMAND) ?: return@ensureConnected
+                activeTracker = tracker
+                _measureState.value = SensorMeasureState(true, "Температура", "Замер температуры...", hint, 0, 30)
 
             tracker.setEventListener(object : HealthTracker.TrackerEventListener {
                 override fun onDataReceived(list: MutableList<DataPoint>) {
@@ -152,17 +191,19 @@ class SamsungSensorManager(
                 }
             })
         }
+        }
     }
 
     fun measureEcg() {
-        ensureConnected {
-            stopActiveMeasurement()
-            val tracker = trackingService?.getHealthTracker(HealthTrackerType.ECG_ON_DEMAND) ?: return@ensureConnected
-            activeTracker = tracker
-            val collected = mutableListOf<Double>()
-            val allSamples = mutableListOf<Double>()
-            val startMs = System.currentTimeMillis()
-            _measureState.value = SensorMeasureState(true, "ЭКГ", "Приложите палец к верхней кнопке", 0)
+        val hint = "Положите руку на стол, палец на верхнюю кнопку"
+        startWithCountdown("ЭКГ", hint) {
+            ensureConnected {
+                val tracker = trackingService?.getHealthTracker(HealthTrackerType.ECG_ON_DEMAND) ?: return@ensureConnected
+                activeTracker = tracker
+                val collected = mutableListOf<Double>()
+                val allSamples = mutableListOf<Double>()
+                val startMs = System.currentTimeMillis()
+                _measureState.value = SensorMeasureState(true, "ЭКГ", "Запись ЭКГ (0%)", hint, 0, 0)
 
             tracker.setEventListener(object : HealthTracker.TrackerEventListener {
                 override fun onDataReceived(list: MutableList<DataPoint>) {
@@ -182,16 +223,17 @@ class SamsungSensorManager(
                         true,
                         "ЭКГ",
                         if (hasContact || collected.isNotEmpty()) "Запись ЭКГ ($pct%)" else "Прижмите палец к верхней кнопке ($pct%)",
+                        hint,
+                        0,
                         pct
                     )
 
                     if (elapsed >= 15_000L) {
                         val source = if (collected.size >= 10) collected else allSamples
                         if (source.size >= 10) {
-                            val step = maxOf(source.size / 220, 1)
-                            val downsampled = source.filterIndexed { idx, _ -> idx % step == 0 }.take(240)
+                            val processed = prepareEcgWaveform(source)
                             val arr = JSONArray()
-                            downsampled.forEach { arr.put(it) }
+                            processed.forEach { arr.put(it) }
                             val json = JSONObject().apply {
                                 put("timestampMs", System.currentTimeMillis())
                                 put("durationSec", 15)
@@ -199,10 +241,10 @@ class SamsungSensorManager(
                             }.toString().toByteArray(Charsets.UTF_8)
                             onEcgCompleted(json)
                             stopActiveMeasurement()
-                            _measureState.value = SensorMeasureState(false, "ЭКГ", "ЭКГ отправлена на iPhone", 100)
+                            _measureState.value = SensorMeasureState(false, "ЭКГ", "ЭКГ отправлена на iPhone", "", 0, 100)
                         } else {
                             stopActiveMeasurement()
-                            _measureState.value = SensorMeasureState(false, "ЭКГ", "Слабый контакт — повторите", 0)
+                            _measureState.value = SensorMeasureState(false, "ЭКГ", "Слабый контакт — повторите", "", 0, 0)
                         }
                     }
                 }
@@ -213,20 +255,60 @@ class SamsungSensorManager(
                 }
             })
         }
+        }
+    }
+
+    /**
+     * Removes initial touch artifact, subtracts moving-average baseline drift,
+     * and downsamples using peak-preserving selection so QRS peaks stay sharp.
+     */
+    private fun prepareEcgWaveform(raw: List<Double>): List<Double> {
+        val trimStart = (raw.size * 0.15).toInt().coerceAtMost(raw.size / 3)
+        val trimmed = raw.subList(trimStart, raw.size)
+        if (trimmed.size <= 20) return trimmed
+
+        val window = 45
+        val half = window / 2
+        val detrended = DoubleArray(trimmed.size)
+        for (i in trimmed.indices) {
+            val lo = (i - half).coerceAtLeast(0)
+            val hi = (i + half).coerceAtMost(trimmed.lastIndex)
+            var sum = 0.0
+            for (j in lo..hi) sum += trimmed[j]
+            detrended[i] = trimmed[i] - (sum / (hi - lo + 1))
+        }
+
+        val targetPoints = 240
+        if (detrended.size <= targetPoints) return detrended.toList()
+        val bucketSize = detrended.size.toDouble() / targetPoints
+        val result = ArrayList<Double>(targetPoints)
+        for (k in 0 until targetPoints) {
+            val start = (k * bucketSize).toInt()
+            val end = (((k + 1) * bucketSize).toInt()).coerceAtMost(detrended.size)
+            var best = detrended[start]
+            for (idx in start until end) {
+                if (kotlin.math.abs(detrended[idx]) > kotlin.math.abs(best)) {
+                    best = detrended[idx]
+                }
+            }
+            result.add(best)
+        }
+        return result
     }
 
     fun measureBia(heightCm: Float = 175f, weightKg: Float = 75f, age: Int = 25, gender: Int = 0) {
-        ensureConnected {
-            stopActiveMeasurement()
-            val profile = TrackerUserProfile.Builder()
-                .setHeight(heightCm)
-                .setWeight(weightKg)
-                .setAge(age)
-                .setGender(gender)
-                .build()
-            val tracker = trackingService?.getHealthTracker(HealthTrackerType.BIA_ON_DEMAND, profile) ?: return@ensureConnected
-            activeTracker = tracker
-            _measureState.value = SensorMeasureState(true, "Состав тела", "2 пальца на обе кнопки", 0)
+        val hint = "2 пальца на обе кнопки, локти в стороны"
+        startWithCountdown("Состав тела", hint) {
+            ensureConnected {
+                val profile = TrackerUserProfile.Builder()
+                    .setHeight(heightCm)
+                    .setWeight(weightKg)
+                    .setAge(age)
+                    .setGender(gender)
+                    .build()
+                val tracker = trackingService?.getHealthTracker(HealthTrackerType.BIA_ON_DEMAND, profile) ?: return@ensureConnected
+                activeTracker = tracker
+                _measureState.value = SensorMeasureState(true, "Состав тела", "Замер BIA (0%)", hint, 0, 0)
 
             tracker.setEventListener(object : HealthTracker.TrackerEventListener {
                 override fun onDataReceived(list: MutableList<DataPoint>) {
@@ -236,8 +318,8 @@ class SamsungSensorManager(
                     val status = dp.getValue(ValueKey.BiaSet.STATUS)
                     val bodyFat = dp.getValue(ValueKey.BiaSet.BODY_FAT_RATIO).toDouble()
 
-                    val hint = if (pct == 0) "Приложите 2 пальца (код $status)" else "Замер BIA ($pct%)"
-                    _measureState.value = SensorMeasureState(true, "Состав тела", hint, pct)
+                    val hintText = if (pct == 0) "Приложите 2 пальца (код $status)" else "Замер BIA ($pct%)"
+                    _measureState.value = SensorMeasureState(true, "Состав тела", hintText, hint, 0, pct)
 
                     if (bodyFat > 0.0 || (status == 0 && pct >= 100)) {
                         val json = JSONObject().apply {
@@ -259,16 +341,18 @@ class SamsungSensorManager(
                 }
             })
         }
+        }
     }
 
     fun measureHrv() {
-        ensureConnected {
-            stopActiveMeasurement()
-            val tracker = trackingService?.getHealthTracker(HealthTrackerType.HEART_RATE_CONTINUOUS) ?: return@ensureConnected
-            activeTracker = tracker
-            val ibis = mutableListOf<Int>()
-            val startMs = System.currentTimeMillis()
-            _measureState.value = SensorMeasureState(true, "HRV", "Измерение HRV (20с)...", 0)
+        val hint = "Сидите спокойно и дышите ровно"
+        startWithCountdown("HRV", hint) {
+            ensureConnected {
+                val tracker = trackingService?.getHealthTracker(HealthTrackerType.HEART_RATE_CONTINUOUS) ?: return@ensureConnected
+                activeTracker = tracker
+                val ibis = mutableListOf<Int>()
+                val startMs = System.currentTimeMillis()
+                _measureState.value = SensorMeasureState(true, "HRV", "Измерение HRV (20с)...", hint, 0, 0)
 
             tracker.setEventListener(object : HealthTracker.TrackerEventListener {
                 override fun onDataReceived(list: MutableList<DataPoint>) {
@@ -282,7 +366,7 @@ class SamsungSensorManager(
                     }
                     val elapsed = System.currentTimeMillis() - startMs
                     val pct = ((elapsed * 100) / 20_000L).toInt().coerceIn(0, 100)
-                    _measureState.value = SensorMeasureState(true, "HRV", "HRV ($pct%)", pct)
+                    _measureState.value = SensorMeasureState(true, "HRV", "HRV ($pct%)", hint, 0, pct)
 
                     if (elapsed >= 20_000L) {
                         if (ibis.size >= 4) {
@@ -309,6 +393,7 @@ class SamsungSensorManager(
                     _measureState.value = SensorMeasureState(false, "HRV", "Ошибка HRV: ${error.name}")
                 }
             })
+        }
         }
     }
 }
