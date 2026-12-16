@@ -77,6 +77,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     private let muteAllDefaultsKey = "bridge_mute_all_v1"
     private let mutedIdsDefaultsKey = "bridge_muted_ids_v1"
     private let discoveredIdsDefaultsKey = "bridge_discovered_ids_v1"
+    private let watchTimeoutDefaultsKey = "bridge_watch_timeout_ms"
 
     override init() {
         super.init()
@@ -104,6 +105,12 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
             name: UIDevice.batteryStateDidChangeNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(onAppWillEnterForeground),
+            name: UIApplication.willEnterForegroundNotification,
+            object: nil
+        )
 
         centralManager = CBCentralManager(
             delegate: self,
@@ -124,6 +131,12 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     @objc private func onIphoneBatteryChanged() {
         if l2capReady {
             sendIphoneBattery()
+        }
+    }
+
+    @objc private func onAppWillEnterForeground() {
+        if centralManager.state == .poweredOn && !l2capReady {
+            startScanning()
         }
     }
 
@@ -280,6 +293,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     }
 
     func setWatchScreenTimeout(_ ms: Int) {
+        UserDefaults.standard.set(ms, forKey: watchTimeoutDefaultsKey)
         sendJsonFrame(type: .deviceControl, dict: ["action": "setScreenTimeout", "value": ms])
     }
 
@@ -777,6 +791,10 @@ extension BluetoothBridgeManager: CBPeripheralDelegate {
         sendIphoneBattery()
         saveAndSyncAlarms()
         syncMuteRulesToWatch()
+        let savedTimeout = UserDefaults.standard.integer(forKey: watchTimeoutDefaultsKey)
+        if savedTimeout >= 5000 {
+            sendJsonFrame(type: .deviceControl, dict: ["action": "setScreenTimeout", "value": savedTimeout])
+        }
         requestWatchStatus()
         syncHealthSummaryToWatch()
     }
@@ -784,6 +802,21 @@ extension BluetoothBridgeManager: CBPeripheralDelegate {
 
 extension BluetoothBridgeManager: StreamDelegate {
     func stream(_ aStream: Stream, handle eventCode: Stream.Event) {
+        if eventCode == .endEncountered || eventCode == .errorOccurred {
+            log("L2CAP stream closed/errored, scheduling recovery...")
+            l2capChannel?.inputStream.close()
+            l2capChannel?.outputStream.close()
+            l2capChannel = nil
+            l2capReady = false
+            if let p = connectedPeripheral, p.state == .connected, let psmChar = psmCharacteristic {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                    if p.state == .connected {
+                        p.readValue(for: psmChar)
+                    }
+                }
+            }
+            return
+        }
         guard eventCode == .hasBytesAvailable, let input = aStream as? InputStream else { return }
         var temp = [UInt8](repeating: 0, count: 4096)
         let readCount = input.read(&temp, maxLength: temp.count)

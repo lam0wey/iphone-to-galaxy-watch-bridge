@@ -26,6 +26,18 @@ struct DailyHealthSummary: Codable {
     let updatedAtMs: Int64
 }
 
+struct ExtendedHealthMetrics {
+    var latestHeartRate: Int = 0
+    var minHeartRate: Int = 0
+    var maxHeartRate: Int = 0
+    var latestSpO2: Int = 0
+    var latestHrvMs: Int = 0
+    var latestSkinTempC: Double = 0
+    var sleepMinutes: Int = 0
+    var floorsToday: Int = 0
+    var recentWorkouts: [IncomingWorkoutRecord] = []
+}
+
 /// Manages health metrics with a built-in local persistent store (works on free Apple IDs
 /// without HealthKit entitlement) and optional Apple Health (HealthKit) sync when authorized.
 final class HealthKitManager: ObservableObject {
@@ -38,6 +50,7 @@ final class HealthKitManager: ObservableObject {
         distanceMeters: 0,
         updatedAtMs: 0
     )
+    @Published private(set) var extended = ExtendedHealthMetrics()
     @Published private(set) var pendingBufferCount = 0
 
     private let store = HKHealthStore()
@@ -102,6 +115,7 @@ final class HealthKitManager: ObservableObject {
             HKQuantityType(.stepCount),
             HKQuantityType(.activeEnergyBurned),
             HKQuantityType(.distanceWalkingRunning),
+            HKQuantityType(.flightsClimbed),
             HKQuantityType(.heartRate),
             HKQuantityType(.oxygenSaturation),
             HKQuantityType(.heartRateVariabilitySDNN),
@@ -139,8 +153,10 @@ final class HealthKitManager: ObservableObject {
             }
             self.pruneAndSaveLocalStoreLocked()
             let local = self.computeLocalSummaryLocked()
+            let ext = self.computeExtendedMetricsLocked()
             DispatchQueue.main.async {
                 self.todaySummary = local
+                self.extended = ext
             }
         }
 
@@ -177,8 +193,10 @@ final class HealthKitManager: ObservableObject {
             self.localWorkouts[record.syncId] = record
             self.pruneAndSaveLocalStoreLocked()
             let local = self.computeLocalSummaryLocked()
+            let ext = self.computeExtendedMetricsLocked()
             DispatchQueue.main.async {
                 self.todaySummary = local
+                self.extended = ext
             }
         }
 
@@ -246,10 +264,13 @@ final class HealthKitManager: ObservableObject {
     }
 
     func refreshTodaySummary(completion: ((DailyHealthSummary) -> Void)?) {
-        let local = bufferQueue.sync { computeLocalSummaryLocked() }
+        let (local, ext) = bufferQueue.sync {
+            (computeLocalSummaryLocked(), computeExtendedMetricsLocked())
+        }
         guard isAuthorized else {
             DispatchQueue.main.async {
                 self.todaySummary = local
+                self.extended = ext
                 completion?(local)
             }
             return
@@ -340,6 +361,15 @@ final class HealthKitManager: ObservableObject {
             return HKQuantitySample(
                 type: HKQuantityType(.distanceWalkingRunning),
                 quantity: HKQuantity(unit: .meter(), doubleValue: item.value),
+                start: start,
+                end: end,
+                device: watchDevice,
+                metadata: meta
+            )
+        case "floors":
+            return HKQuantitySample(
+                type: HKQuantityType(.flightsClimbed),
+                quantity: HKQuantity(unit: .count(), doubleValue: item.value),
                 start: start,
                 end: end,
                 device: watchDevice,
@@ -473,5 +503,58 @@ final class HealthKitManager: ObservableObject {
             localSamples = Dictionary(uniqueKeysWithValues: payload.samples.map { ($0.syncId, $0) })
             localWorkouts = Dictionary(uniqueKeysWithValues: payload.workouts.map { ($0.syncId, $0) })
         }
+    }
+
+    private func computeExtendedMetricsLocked() -> ExtendedHealthMetrics {
+        let startOfDayMs = Int64(Calendar.current.startOfDay(for: Date()).timeIntervalSince1970 * 1000)
+        var ext = ExtendedHealthMetrics()
+        var hrValues: [Int] = []
+        var latestHrTs: Int64 = 0
+        var latestSpo2Ts: Int64 = 0
+        var latestHrvTs: Int64 = 0
+        var latestTempTs: Int64 = 0
+
+        for s in localSamples.values where s.startMs >= startOfDayMs {
+            switch s.metric {
+            case "heart_rate":
+                let v = Int(s.value)
+                if v > 0 {
+                    hrValues.append(v)
+                    if s.startMs >= latestHrTs {
+                        latestHrTs = s.startMs
+                        ext.latestHeartRate = v
+                    }
+                }
+            case "spo2":
+                if s.startMs >= latestSpo2Ts {
+                    latestSpo2Ts = s.startMs
+                    ext.latestSpO2 = Int(s.value)
+                }
+            case "hrv":
+                if s.startMs >= latestHrvTs {
+                    latestHrvTs = s.startMs
+                    ext.latestHrvMs = Int(s.value)
+                }
+            case "skin_temp":
+                if s.startMs >= latestTempTs {
+                    latestTempTs = s.startMs
+                    ext.latestSkinTempC = s.value
+                }
+            case "floors":
+                ext.floorsToday += Int(s.value)
+            case "sleep":
+                let mins = max(Int((s.endMs - s.startMs) / 60_000), 0)
+                ext.sleepMinutes += mins
+            default:
+                break
+            }
+        }
+        ext.minHeartRate = hrValues.min() ?? 0
+        ext.maxHeartRate = hrValues.max() ?? 0
+        ext.recentWorkouts = localWorkouts.values
+            .sorted { $0.startMs > $1.startMs }
+            .prefix(10)
+            .map { $0 }
+        return ext
     }
 }

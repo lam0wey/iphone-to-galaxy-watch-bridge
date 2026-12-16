@@ -118,6 +118,15 @@ class BridgeForegroundService : Service() {
             triggerShortVibration(longArrayOf(0, 250, 120, 250))
         }
     }
+    private val l2capKeepAliveRunnable = object : Runnable {
+        override fun run() {
+            if (connectedIphone != null && activeInstance != null) {
+                val ping = JSONObject().put("ts", System.currentTimeMillis()).toString()
+                sendL2capPacket(PacketType.HELLO, ping.toByteArray(Charsets.UTF_8))
+                mainHandler.postDelayed(this, 25_000)
+            }
+        }
+    }
 
     private val bondStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -163,6 +172,7 @@ class BridgeForegroundService : Service() {
         createNotificationChannels()
         AlarmScheduler.restoreSaved(this)
         BridgeRepository.loadMutePrefs(this)
+        DeviceControlHandler.applySavedSettings(this)
 
         bluetoothManager = getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
         bluetoothAdapter = bluetoothManager.adapter
@@ -233,6 +243,7 @@ class BridgeForegroundService : Service() {
         activeInstance = null
         mainHandler.removeCallbacks(antiLostRunnable)
         mainHandler.removeCallbacks(advertisingWatchdog)
+        mainHandler.removeCallbacks(l2capKeepAliveRunnable)
         try { unregisterReceiver(bondStateReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(batteryReceiver) } catch (_: Exception) {}
         stopFindWatch()
@@ -347,8 +358,12 @@ class BridgeForegroundService : Service() {
                     sendWatchBatteryStatus()
                     flushHealthQueue()
                     sendDiscoveredApps()
+                    mainHandler.removeCallbacks(l2capKeepAliveRunnable)
+                    mainHandler.postDelayed(l2capKeepAliveRunnable, 25_000)
                 },
-                onClientDisconnected = {}
+                onClientDisconnected = {
+                    mainHandler.removeCallbacks(l2capKeepAliveRunnable)
+                }
             ).also { it.start() }
         }
 

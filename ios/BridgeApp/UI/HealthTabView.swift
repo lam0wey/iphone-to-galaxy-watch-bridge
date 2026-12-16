@@ -11,6 +11,7 @@ struct HealthTabView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     activityRingsCard
+                    allMetricsGridCard
                     heartAndWorkoutsCard
                     syncCard
                 }
@@ -135,23 +136,112 @@ struct HealthTabView: View {
         .liquidGlass(cornerRadius: 24)
     }
 
+    private var allMetricsGridCard: some View {
+        let ext = bridge.healthKit.extended
+        let hrVal = ext.latestHeartRate > 0 ? ext.latestHeartRate : bridge.latestHeartRateBpm
+        let hrRange = (ext.minHeartRate > 0 && ext.maxHeartRate > 0) ? "\(ext.minHeartRate)–\(ext.maxHeartRate)" : "уд/мин"
+        let sleepText = ext.sleepMinutes > 0 ? "\(ext.sleepMinutes / 60)ч \(ext.sleepMinutes % 60)м" : "—"
+
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("Все показатели")
+                .font(.headline)
+
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                metricBox(
+                    title: "Пульс",
+                    value: hrVal > 0 ? "\(hrVal)" : "—",
+                    sub: hrRange,
+                    icon: "heart.fill",
+                    color: .red
+                )
+                metricBox(
+                    title: "SpO2",
+                    value: ext.latestSpO2 > 0 ? "\(ext.latestSpO2)%" : "—",
+                    sub: "Кислород",
+                    icon: "lungs.fill",
+                    color: .cyan
+                )
+                metricBox(
+                    title: "HRV",
+                    value: ext.latestHrvMs > 0 ? "\(ext.latestHrvMs) мс" : "—",
+                    sub: "Вариабельность",
+                    icon: "waveform.path.ecg",
+                    color: .purple
+                )
+                metricBox(
+                    title: "Сон",
+                    value: sleepText,
+                    sub: "За ночь",
+                    icon: "bed.double.fill",
+                    color: .indigo
+                )
+                metricBox(
+                    title: "Этажи",
+                    value: "\(ext.floorsToday)",
+                    sub: "Подъёмы",
+                    icon: "stairs",
+                    color: .orange
+                )
+                metricBox(
+                    title: "Темп. кожи",
+                    value: ext.latestSkinTempC > 0 ? String(format: "%.1f°C", ext.latestSkinTempC) : "—",
+                    sub: "Сенсор",
+                    icon: "thermometer.medium",
+                    color: .mint
+                )
+            }
+        }
+        .padding(18)
+        .liquidGlass(cornerRadius: 24)
+    }
+
+    private func metricBox(title: String, value: String, sub: String, icon: String, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(color)
+                Text(title)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+            Text(value)
+                .font(.system(.title3, design: .rounded, weight: .bold))
+            Text(sub)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.75)
+        }
+    }
+
     private var heartAndWorkoutsCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let workouts = bridge.healthKit.extended.recentWorkouts.isEmpty
+            ? bridge.recentWorkouts
+            : bridge.healthKit.extended.recentWorkouts
+
+        return VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("Пульс и тренировки", systemImage: "heart.fill")
+                Label("Тренировки", systemImage: "figure.run")
                     .font(.headline)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(.green)
                 Spacer()
-                Text(bridge.latestHeartRateBpm > 0 ? "\(bridge.latestHeartRateBpm) уд/мин" : "— уд/мин")
-                    .font(.system(.title3, design: .rounded, weight: .bold))
+                Text("\(workouts.count)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
             }
 
-            if bridge.recentWorkouts.isEmpty {
-                Text("Запустите тренировку на Galaxy Watch 7 — она автоматически появится здесь и в Apple Health.")
+            if workouts.isEmpty {
+                Text("Запустите тренировку на Galaxy Watch 7 — она автоматически появится здесь.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(bridge.recentWorkouts.prefix(4), id: \.syncId) { w in
+                ForEach(workouts.prefix(5), id: \.syncId) { w in
                     Divider().overlay(Color.white.opacity(0.12))
                     let mins = max(Int((w.endMs - w.startMs) / 60000), 1)
                     HStack {

@@ -3,8 +3,8 @@ import SwiftUI
 struct DashboardTabView: View {
     @ObservedObject var bridge: BluetoothBridgeManager
     @State private var findWatchActive = false
-    @State private var watchBrightness: Double = 140
-    @State private var watchTimeoutMs: Int = 15000
+    @AppStorage("bridge_watch_brightness") private var watchBrightness: Double = 140
+    @AppStorage("bridge_watch_timeout_ms") private var watchTimeoutMs: Int = 15000
 
     var body: some View {
         NavigationStack {

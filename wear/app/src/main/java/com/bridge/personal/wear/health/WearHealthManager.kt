@@ -108,6 +108,24 @@ class WearHealthManager(
                 }
             }
 
+            dataPoints.getData(DataType.FLOORS).forEach { dp ->
+                if (dp.value > 0) {
+                    val startMs = bootEpochMs + dp.startDurationFromBoot.toMillis()
+                    val endMs = bootEpochMs + dp.endDurationFromBoot.toMillis()
+                    val bucketSec = (startMs / 1000L / 60L) * 60L
+                    queueStore.enqueue(
+                        HealthSampleEntity(
+                            syncId = "gw7_floors_$bucketSec",
+                            metric = "floors",
+                            value = dp.value,
+                            startMs = startMs,
+                            endMs = endMs
+                        )
+                    )
+                    added = true
+                }
+            }
+
             dataPoints.getData(DataType.HEART_RATE_BPM).forEach { dp ->
                 val ts = bootEpochMs + dp.timeDurationFromBoot.toMillis()
                 BridgeRepository.setLatestHeartRate(dp.value.toInt())
@@ -134,6 +152,7 @@ class WearHealthManager(
                     DataType.STEPS,
                     DataType.CALORIES,
                     DataType.DISTANCE,
+                    DataType.FLOORS,
                     DataType.HEART_RATE_BPM
                 )
             )
