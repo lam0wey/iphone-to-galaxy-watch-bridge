@@ -160,35 +160,50 @@ class SamsungSensorManager(
             val tracker = trackingService?.getHealthTracker(HealthTrackerType.ECG_ON_DEMAND) ?: return@ensureConnected
             activeTracker = tracker
             val collected = mutableListOf<Double>()
+            val allSamples = mutableListOf<Double>()
             val startMs = System.currentTimeMillis()
             _measureState.value = SensorMeasureState(true, "ЭКГ", "Приложите палец к верхней кнопке", 0)
 
             tracker.setEventListener(object : HealthTracker.TrackerEventListener {
                 override fun onDataReceived(list: MutableList<DataPoint>) {
+                    var hasContact = false
                     for (dp in list) {
                         val leadOff = dp.getValue(ValueKey.EcgSet.LEAD_OFF)
+                        val mv = dp.getValue(ValueKey.EcgSet.ECG_MV).toDouble()
+                        allSamples.add(mv)
                         if (leadOff == 0) {
-                            val mv = dp.getValue(ValueKey.EcgSet.ECG_MV).toDouble()
+                            hasContact = true
                             collected.add(mv)
                         }
                     }
                     val elapsed = System.currentTimeMillis() - startMs
                     val pct = ((elapsed * 100) / 15_000L).toInt().coerceIn(0, 100)
-                    _measureState.value = SensorMeasureState(true, "ЭКГ", "Запись ЭКГ ($pct%)", pct)
+                    _measureState.value = SensorMeasureState(
+                        true,
+                        "ЭКГ",
+                        if (hasContact || collected.isNotEmpty()) "Запись ЭКГ ($pct%)" else "Прижмите палец к верхней кнопке ($pct%)",
+                        pct
+                    )
 
-                    if (elapsed >= 15_000L && collected.size >= 50) {
-                        val step = maxOf(collected.size / 220, 1)
-                        val downsampled = collected.filterIndexed { idx, _ -> idx % step == 0 }.take(240)
-                        val arr = JSONArray()
-                        downsampled.forEach { arr.put(it) }
-                        val json = JSONObject().apply {
-                            put("timestampMs", System.currentTimeMillis())
-                            put("durationSec", 15)
-                            put("samplesMv", arr)
-                        }.toString().toByteArray(Charsets.UTF_8)
-                        onEcgCompleted(json)
-                        stopActiveMeasurement()
-                        _measureState.value = SensorMeasureState(false, "ЭКГ", "ЭКГ отправлена на iPhone", 100)
+                    if (elapsed >= 15_000L) {
+                        val source = if (collected.size >= 10) collected else allSamples
+                        if (source.size >= 10) {
+                            val step = maxOf(source.size / 220, 1)
+                            val downsampled = source.filterIndexed { idx, _ -> idx % step == 0 }.take(240)
+                            val arr = JSONArray()
+                            downsampled.forEach { arr.put(it) }
+                            val json = JSONObject().apply {
+                                put("timestampMs", System.currentTimeMillis())
+                                put("durationSec", 15)
+                                put("samplesMv", arr)
+                            }.toString().toByteArray(Charsets.UTF_8)
+                            onEcgCompleted(json)
+                            stopActiveMeasurement()
+                            _measureState.value = SensorMeasureState(false, "ЭКГ", "ЭКГ отправлена на iPhone", 100)
+                        } else {
+                            stopActiveMeasurement()
+                            _measureState.value = SensorMeasureState(false, "ЭКГ", "Слабый контакт — повторите", 0)
+                        }
                     }
                 }
                 override fun onFlushCompleted() = Unit
@@ -265,18 +280,23 @@ class SamsungSensorManager(
                     val pct = ((elapsed * 100) / 20_000L).toInt().coerceIn(0, 100)
                     _measureState.value = SensorMeasureState(true, "HRV", "HRV ($pct%)", pct)
 
-                    if (elapsed >= 20_000L && ibis.size >= 4) {
-                        var sumSq = 0.0
-                        for (i in 1 until ibis.size) {
-                            val diff = (ibis[i] - ibis[i - 1]).toDouble()
-                            sumSq += diff * diff
+                    if (elapsed >= 20_000L) {
+                        if (ibis.size >= 4) {
+                            var sumSq = 0.0
+                            for (i in 1 until ibis.size) {
+                                val diff = (ibis[i] - ibis[i - 1]).toDouble()
+                                sumSq += diff * diff
+                            }
+                            val rmssd = sqrt(sumSq / (ibis.size - 1))
+                            val ts = System.currentTimeMillis()
+                            queueStore.enqueue(HealthSampleEntity("gw7_hrv_$ts", "hrv", rmssd, ts, ts))
+                            onSamplesQueued()
+                            stopActiveMeasurement()
+                            _measureState.value = SensorMeasureState(false, "HRV", "HRV: ${rmssd.toInt()} мс", 100)
+                        } else {
+                            stopActiveMeasurement()
+                            _measureState.value = SensorMeasureState(false, "HRV", "Мало данных — держите руку ровно", 0)
                         }
-                        val rmssd = sqrt(sumSq / (ibis.size - 1))
-                        val ts = System.currentTimeMillis()
-                        queueStore.enqueue(HealthSampleEntity("gw7_hrv_$ts", "hrv", rmssd, ts, ts))
-                        onSamplesQueued()
-                        stopActiveMeasurement()
-                        _measureState.value = SensorMeasureState(false, "HRV", "HRV: ${rmssd.toInt()} мс", 100)
                     }
                 }
                 override fun onFlushCompleted() = Unit
