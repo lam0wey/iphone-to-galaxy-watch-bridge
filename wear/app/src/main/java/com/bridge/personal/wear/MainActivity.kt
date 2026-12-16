@@ -495,8 +495,6 @@ private fun MediaCard(media: MediaState) {
 @Composable
 private fun NotificationCard(notif: AncsNotification) {
     val meta = AppRegistry.resolve(notif.appId)
-    var showReplies by remember { mutableStateOf(false) }
-    val quickReplies = listOf("Ок", "Перезвоню", "Занят", "Уже еду")
 
     Card(
         onClick = {},
@@ -585,15 +583,6 @@ private fun NotificationCard(notif: AncsNotification) {
                 ) {
                     Text("Скрыть", style = MaterialTheme.typography.caption2)
                 }
-                Button(
-                    onClick = { showReplies = !showReplies },
-                    colors = ButtonDefaults.primaryButtonColors(
-                        backgroundColor = if (showReplies) WatchColors.AccentGreen else WatchColors.AccentBlue
-                    ),
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(Icons.Rounded.Reply, contentDescription = "Ответ", modifier = Modifier.size(16.dp))
-                }
                 if (notif.hasPositiveAction) {
                     Button(
                         onClick = {
@@ -605,31 +594,6 @@ private fun NotificationCard(notif: AncsNotification) {
                             .height(34.dp)
                     ) {
                         Text("Ок", style = MaterialTheme.typography.caption2)
-                    }
-                }
-            }
-            if (showReplies) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    quickReplies.chunked(2).forEach { pair ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            pair.forEach { reply ->
-                                Button(
-                                    onClick = {
-                                        BridgeForegroundService.activeInstance?.sendQuickReply(notif, reply)
-                                    },
-                                    colors = ButtonDefaults.secondaryButtonColors(backgroundColor = WatchColors.SurfaceElevated),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(30.dp)
-                                ) {
-                                    Text(reply, style = MaterialTheme.typography.caption3, maxLines = 1)
-                                }
-                            }
-                        }
                     }
                 }
             }
