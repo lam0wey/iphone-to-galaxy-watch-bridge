@@ -110,6 +110,11 @@ class BridgeForegroundService : Service() {
     private var ancsRetryCount = 0
     private var isAutoWorkout = false
     private var lastSedentaryAlertMs = 0L
+    private var disconnectedSinceMs = System.currentTimeMillis()
+    @Volatile
+    private var lastL2capTxMs = 0L
+    private var lastHealthFlushMs = 0L
+    private var lastOffWristProbeMs = 0L
     private val advertisingWatchdog = object : Runnable {
         override fun run() {
             if (connectedIphone == null && activeInstance != null) {
@@ -126,9 +131,12 @@ class BridgeForegroundService : Service() {
     private val l2capKeepAliveRunnable = object : Runnable {
         override fun run() {
             if (connectedIphone != null && activeInstance != null) {
-                val ping = JSONObject().put("ts", System.currentTimeMillis()).toString()
-                sendL2capPacket(PacketType.HELLO, ping.toByteArray(Charsets.UTF_8))
-                mainHandler.postDelayed(this, 25_000)
+                val interval = if (isQuietModeActive() || samsungSensorManager.ecoModeEnabled) 180_000L else 60_000L
+                if (System.currentTimeMillis() - lastL2capTxMs >= interval) {
+                    val ping = JSONObject().put("ts", System.currentTimeMillis()).toString()
+                    sendL2capPacket(PacketType.HELLO, ping.toByteArray(Charsets.UTF_8))
+                }
+                mainHandler.postDelayed(this, 60_000L)
             }
         }
     }
@@ -201,7 +209,7 @@ class BridgeForegroundService : Service() {
         healthManager = WearHealthManager(
             context = this,
             queueStore = healthQueue,
-            onNewSamplesQueued = { flushHealthQueue() },
+            onNewSamplesQueued = { flushHealthQueueBatched() },
             onWorkoutCompleted = { workoutBytes ->
                 sendL2capPacket(PacketType.WORKOUT_RECORD, workoutBytes)
             }
@@ -218,6 +226,7 @@ class BridgeForegroundService : Service() {
             onSweatLossCompleted = { sweatBytes -> sendL2capPacket(PacketType.SWEAT_LOSS_RECORD, sweatBytes) },
             onStatusChanged = { statusBytes -> sendL2capPacket(PacketType.SENSOR_STATUS, statusBytes) }
         )
+        samsungSensorManager.ecoModeEnabled = DeviceControlHandler.isEcoMode(this)
 
         ancsClient = AncsClient(
             onNotificationAdded = { notif ->
@@ -304,7 +313,9 @@ class BridgeForegroundService : Service() {
     }
 
     fun sendL2capPacket(type: Byte, payload: ByteArray): Boolean {
-        return l2capServer?.send(type, payload) ?: false
+        val sent = l2capServer?.send(type, payload) ?: false
+        if (sent) lastL2capTxMs = System.currentTimeMillis()
+        return sent
     }
 
     fun sendFindIphone(start: Boolean) {
@@ -334,6 +345,7 @@ class BridgeForegroundService : Service() {
         isAutoWorkout = false
         healthManager.stopWorkout()
         samsungSensorManager.stopWorkoutSweatLoss()
+        samsungSensorManager.scheduleHrRecoveryCheck()
     }
 
     private fun isLowBattery(): Boolean = lastReportedBatteryPct in 1..14 && !isWatchCharging()
@@ -380,7 +392,7 @@ class BridgeForegroundService : Service() {
             return
         }
 
-        if (!samsungSensorManager.isSleepTracking.value) {
+        if (!samsungSensorManager.isSleepTracking.value && !samsungSensorManager.ecoModeEnabled) {
             val steps2m = BridgeRepository.stepsInLast(120_000L, now)
             if (steps2m >= 160) {
                 val hr = BridgeRepository.latestHeartRate.value
@@ -412,14 +424,22 @@ class BridgeForegroundService : Service() {
             val requiredIdleMs = if (isNight) 20 * 60_000L else 30 * 60_000L
             val maxRestHr = if (isNight) 85 else 75
             if (idleMs >= requiredIdleMs) {
-                samsungSensorManager.probeOnWristAndRest { onWrist, hrBpm ->
-                    if (onWrist && hrBpm in 35..maxRestHr && !isWatchCharging() && !BridgeRepository.isWorkoutActive.value) {
-                        val backdatedStart = System.currentTimeMillis() - idleMs.coerceAtMost(30 * 60_000L)
-                        samsungSensorManager.startSleepTracking(auto = true, customStartMs = backdatedStart)
+                val probeAllowed = BridgeRepository.lastStepActivityMs > lastOffWristProbeMs ||
+                    (now - lastOffWristProbeMs >= 20 * 60_000L)
+                if (probeAllowed) {
+                    samsungSensorManager.probeOnWristAndRest { onWrist, hrBpm ->
+                        if (!onWrist) {
+                            lastOffWristProbeMs = System.currentTimeMillis()
+                            return@probeOnWristAndRest
+                        }
+                        if (hrBpm in 35..maxRestHr && !isWatchCharging() && !BridgeRepository.isWorkoutActive.value) {
+                            val backdatedStart = System.currentTimeMillis() - idleMs.coerceAtMost(30 * 60_000L)
+                            samsungSensorManager.startSleepTracking(auto = true, customStartMs = backdatedStart)
+                        }
                     }
                 }
             }
-        } else if (!samsungSensorManager.isSleepTracking.value && hour in 10..20 && (lastReportedBatteryPct < 0 || lastReportedBatteryPct >= 20)) {
+        } else if (!samsungSensorManager.isSleepTracking.value && !samsungSensorManager.ecoModeEnabled && hour in 10..20 && (lastReportedBatteryPct < 0 || lastReportedBatteryPct >= 20)) {
             if (now - BridgeRepository.lastStepActivityMs >= 60 * 60_000L && now - lastSedentaryAlertMs >= 60 * 60_000L) {
                 lastSedentaryAlertMs = now
                 triggerShortVibration(longArrayOf(0, 80, 100, 80))
@@ -459,9 +479,18 @@ class BridgeForegroundService : Service() {
     }
 
     fun flushHealthQueue() {
+        lastHealthFlushMs = System.currentTimeMillis()
         val batch = healthQueue.peekBatch(50)
         if (batch.isNotEmpty()) {
             sendL2capPacket(PacketType.HEALTH_BATCH, healthQueue.toBatchJson(batch))
+        }
+    }
+
+    private fun flushHealthQueueBatched() {
+        val now = System.currentTimeMillis()
+        val interval = if (samsungSensorManager.ecoModeEnabled) 900_000L else 600_000L
+        if (now - lastHealthFlushMs >= interval) {
+            flushHealthQueue()
         }
     }
 
@@ -599,6 +628,7 @@ class BridgeForegroundService : Service() {
             }
             PacketType.DEVICE_CONTROL -> {
                 val statusBytes = DeviceControlHandler.handleCommand(this, frame.payload)
+                samsungSensorManager.ecoModeEnabled = DeviceControlHandler.isEcoMode(this)
                 sendL2capPacket(PacketType.DEVICE_STATUS, statusBytes)
             }
             PacketType.USER_PROFILE -> {
@@ -633,11 +663,17 @@ class BridgeForegroundService : Service() {
 
     private fun startAdvertising() {
         advertiser = bluetoothAdapter?.bluetoothLeAdvertiser ?: return
+        val elapsedDisconnected = System.currentTimeMillis() - disconnectedSinceMs
+        val (advMode, txPower, watchdogMs) = when {
+            elapsedDisconnected < 60_000L -> Triple(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY, AdvertiseSettings.ADVERTISE_TX_POWER_HIGH, 15_000L)
+            elapsedDisconnected < 300_000L -> Triple(AdvertiseSettings.ADVERTISE_MODE_BALANCED, AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM, 30_000L)
+            else -> Triple(AdvertiseSettings.ADVERTISE_MODE_LOW_POWER, AdvertiseSettings.ADVERTISE_TX_POWER_LOW, 60_000L)
+        }
         val settings = AdvertiseSettings.Builder()
-            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+            .setAdvertiseMode(advMode)
             .setConnectable(true)
             .setTimeout(0)
-            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
+            .setTxPowerLevel(txPower)
             .build()
 
         // Keep main packet <= 31 bytes (Flags 3B + 128-bit UUID 18B = 21B; device name would exceed 31B)
@@ -653,7 +689,7 @@ class BridgeForegroundService : Service() {
         advertiser?.startAdvertising(settings, data, scanResponse, advertiseCallback)
         BridgeRepository.setConnectionState(ConnectionState.ADVERTISING)
         mainHandler.removeCallbacks(advertisingWatchdog)
-        mainHandler.postDelayed(advertisingWatchdog, 15_000)
+        mainHandler.postDelayed(advertisingWatchdog, watchdogMs)
     }
 
     private fun restartAdvertising() {
@@ -694,6 +730,7 @@ class BridgeForegroundService : Service() {
                 updateServiceNotification("Connected: ${device.name ?: "iPhone"}")
                 connectToIphoneAncs(device)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                disconnectedSinceMs = System.currentTimeMillis()
                 connectedIphone = null
                 l2capServer?.closeActiveClient()
                 clientGatt?.close()

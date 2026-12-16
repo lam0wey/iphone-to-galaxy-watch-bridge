@@ -91,6 +91,14 @@ struct SleepDayStat: Identifiable {
     let avgHrv: Int
 }
 
+struct HealthTrendItem: Identifiable {
+    let id: String
+    let title: String
+    let detail: String
+    let isPositive: Bool
+    let isUp: Bool
+}
+
 struct HealthAnalyticsSnapshot {
     var sleepDays: [SleepDayStat] = []
     var avgSleepMinutes: Int = 0
@@ -102,6 +110,11 @@ struct HealthAnalyticsSnapshot {
     var spo2Days: [DailyMetricPoint] = []
     var tempDays: [DailyMetricPoint] = []
     var recentSamples: [IncomingHealthSample] = []
+    var restingHrBpm: Int = 0
+    var latestHrRecoveryBpm: Int = 0
+    var vo2MaxEstimate: Double = 0
+    var vo2MaxLevel: String = "—"
+    var trends: [HealthTrendItem] = []
 }
 
 /// Manages health metrics with a built-in local persistent store (works on free Apple IDs
@@ -883,12 +896,97 @@ final class HealthKitManager: ObservableObject {
                 return DailyMetricPoint(id: d, date: d, label: "", value: s.value)
             }
 
-        let discreteMetrics: Set<String> = ["heart_rate", "spo2", "hrv", "skin_temp", "ambient_temp", "eda", "sleep"]
+        let discreteMetrics: Set<String> = ["heart_rate", "spo2", "hrv", "skin_temp", "ambient_temp", "eda", "sleep", "hr_recovery"]
         snap.recentSamples = allSamples
             .filter { discreteMetrics.contains($0.metric) }
             .sorted { $0.startMs > $1.startMs }
             .prefix(80)
             .map { $0 }
+
+        // Resting HR (lowest 20% of HR samples in last 7 days)
+        let cutoff7d = Int64(Date().addingTimeInterval(-7 * 86400).timeIntervalSince1970 * 1000)
+        let cutoff14d = Int64(Date().addingTimeInterval(-14 * 86400).timeIntervalSince1970 * 1000)
+        let recent7Hrs = allSamples
+            .filter { $0.metric == "heart_rate" && $0.value >= 35 && $0.startMs >= cutoff7d }
+            .map(\.value)
+            .sorted()
+        if !recent7Hrs.isEmpty {
+            let takeCount = max(recent7Hrs.count / 5, 1)
+            snap.restingHrBpm = Int(recent7Hrs.prefix(takeCount).reduce(0, +) / Double(takeCount))
+        }
+
+        // Latest HR Recovery
+        if let hrr = allSamples.filter({ $0.metric == "hr_recovery" && $0.value > 0 }).max(by: { $0.startMs < $1.startMs }) {
+            snap.latestHrRecoveryBpm = Int(hrr.value)
+        }
+
+        // VO2 Max estimate (Uth-Sorensen + age from UserDefaults)
+        if snap.restingHrBpm > 0 {
+            let savedAge = UserDefaults.standard.integer(forKey: "bridge_profile_age")
+            let age = savedAge > 0 ? savedAge : 25
+            let hrMax = 208.0 - 0.7 * Double(age)
+            let vo2 = min(max(15.3 * (hrMax / Double(snap.restingHrBpm)), 25.0), 75.0)
+            snap.vo2MaxEstimate = vo2
+            switch vo2 {
+            case 50...: snap.vo2MaxLevel = "Отличная"
+            case 42..<50: snap.vo2MaxLevel = "Выше среднего"
+            case 35..<42: snap.vo2MaxLevel = "Средняя"
+            default: snap.vo2MaxLevel = "Ниже среднего"
+            }
+        }
+
+        // Trends: last 7 days vs previous 7 days
+        let prev7Hrs = allSamples
+            .filter { $0.metric == "heart_rate" && $0.value >= 35 && $0.startMs >= cutoff14d && $0.startMs < cutoff7d }
+            .map(\.value)
+            .sorted()
+        if snap.restingHrBpm > 0 && !prev7Hrs.isEmpty {
+            let prevRest = Int(prev7Hrs.prefix(max(prev7Hrs.count / 5, 1)).reduce(0, +) / Double(max(prev7Hrs.count / 5, 1)))
+            let diff = snap.restingHrBpm - prevRest
+            if abs(diff) >= 2 {
+                snap.trends.append(HealthTrendItem(
+                    id: "rhr",
+                    title: "Пульс покоя",
+                    detail: diff < 0
+                        ? "За 7 дней снизился на \(-diff) уд/мин"
+                        : "За 7 дней вырос на \(diff) уд/мин",
+                    isPositive: diff < 0,
+                    isUp: diff > 0
+                ))
+            }
+        }
+
+        let prev7Steps = allSamples.filter { $0.metric == "steps" && $0.startMs >= cutoff14d && $0.startMs < cutoff7d }.reduce(0.0) { $0 + $1.value }
+        let cur7Steps = allSamples.filter { $0.metric == "steps" && $0.startMs >= cutoff7d }.reduce(0.0) { $0 + $1.value }
+        if prev7Steps >= 1000 && cur7Steps > 0 {
+            let pct = Int(((cur7Steps - prev7Steps) / prev7Steps) * 100.0)
+            if abs(pct) >= 5 {
+                snap.trends.append(HealthTrendItem(
+                    id: "steps",
+                    title: "Активность (шаги)",
+                    detail: pct > 0 ? "Шаги выросли на \(pct)%" : "Шаги снизились на \(-pct)%",
+                    isPositive: pct > 0,
+                    isUp: pct > 0
+                ))
+            }
+        }
+
+        let prev7Hrv = allSamples.filter { $0.metric == "hrv" && $0.value > 0 && $0.startMs >= cutoff14d && $0.startMs < cutoff7d }.map(\.value)
+        let cur7Hrv = allSamples.filter { $0.metric == "hrv" && $0.value > 0 && $0.startMs >= cutoff7d }.map(\.value)
+        if !prev7Hrv.isEmpty && !cur7Hrv.isEmpty {
+            let pAvg = prev7Hrv.reduce(0, +) / Double(prev7Hrv.count)
+            let cAvg = cur7Hrv.reduce(0, +) / Double(cur7Hrv.count)
+            let pct = Int(((cAvg - pAvg) / max(pAvg, 1.0)) * 100.0)
+            if abs(pct) >= 5 {
+                snap.trends.append(HealthTrendItem(
+                    id: "hrv",
+                    title: "Восстановление (HRV)",
+                    detail: pct > 0 ? "HRV вырос на \(pct)%" : "HRV снизился на \(-pct)%",
+                    isPositive: pct > 0,
+                    isUp: pct > 0
+                ))
+            }
+        }
 
         return snap
     }

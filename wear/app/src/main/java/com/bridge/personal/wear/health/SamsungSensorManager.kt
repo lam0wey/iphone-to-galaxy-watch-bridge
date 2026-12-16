@@ -73,7 +73,12 @@ class SamsungSensorManager(
     private val sleepTrackers = mutableListOf<HealthTracker>()
     private var sleepStartMs: Long = 0L
     private var sleepSpO2Runnable: Runnable? = null
+    private var sleepDutyCycleRunnable: Runnable? = null
     private var silentSpO2Tracker: HealthTracker? = null
+    private var sleepBurstCount: Int = 0
+    private var sleepOffWristStreak: Int = 0
+    @Volatile
+    var ecoModeEnabled: Boolean = false
     var isAutoSleepSession: Boolean = false
         private set
     var autoSleepDismissedTonight: Boolean = false
@@ -242,6 +247,10 @@ class SamsungSensorManager(
         stopWorkoutSweatLoss()
         sleepSpO2Runnable?.let { mainHandler.removeCallbacks(it) }
         sleepSpO2Runnable = null
+        sleepDutyCycleRunnable?.let { mainHandler.removeCallbacks(it) }
+        sleepDutyCycleRunnable = null
+        sleepDutyCycleRunnable?.let { mainHandler.removeCallbacks(it) }
+        sleepDutyCycleRunnable = null
         runCatching { silentSpO2Tracker?.unsetEventListener() }
         silentSpO2Tracker = null
         if (_isSleepTracking.value) stopSleepTracking(manual = false)
@@ -743,93 +752,129 @@ class SamsungSensorManager(
     fun startSleepTracking(auto: Boolean = false, customStartMs: Long = System.currentTimeMillis()) {
         ensureConnected {
             if (_isSleepTracking.value) return@ensureConnected
-            val supported = trackingService?.trackingCapability?.supportHealthTrackerTypes ?: emptyList()
             sleepStartMs = customStartMs
             isAutoSleepSession = auto
+            sleepBurstCount = 0
+            sleepOffWristStreak = 0
             BridgeRepository.resetSleepStepCounter()
             _isSleepTracking.value = true
 
-            var lastHrSaved = 0L
-            var lastHrvSaved = System.currentTimeMillis()
-            var lastTempSaved = 0L
-            var lastOnWristMs = System.currentTimeMillis()
-            val sleepIbis = mutableListOf<Int>()
-
-            if (supported.contains(HealthTrackerType.HEART_RATE_CONTINUOUS)) {
-                trackingService?.getHealthTracker(HealthTrackerType.HEART_RATE_CONTINUOUS)?.let { hrTracker ->
-                    hrTracker.setEventListener(object : HealthTracker.TrackerEventListener {
-                        override fun onDataReceived(list: MutableList<DataPoint>) {
-                            val now = System.currentTimeMillis()
-                            for (p in list) {
-                                p.getValue(ValueKey.HeartRateSet.IBI_LIST)?.let { ibis ->
-                                    sleepIbis.addAll(ibis.filter { it in 300..2000 })
-                                }
-                            }
-                            if (sleepIbis.size > 120) {
-                                sleepIbis.subList(0, sleepIbis.size - 120).clear()
-                            }
-                            val dp = list.lastOrNull() ?: return
-                            val hr = dp.getValue(ValueKey.HeartRateSet.HEART_RATE)
-                            val hrStatus = dp.getValue(ValueKey.HeartRateSet.HEART_RATE_STATUS)
-                            if (hrStatus == 1 && hr > 0) {
-                                lastOnWristMs = now
-                                BridgeRepository.recordOnWrist(now)
-                            } else if (isAutoSleepSession && now - lastOnWristMs > 15 * 60_000L) {
-                                mainHandler.post { stopSleepTracking(manual = false) }
-                                return
-                            }
-                            if (now - lastHrSaved >= 300_000L && hr > 0) {
-                                lastHrSaved = now
-                                BridgeRepository.setLatestHeartRate(hr)
-                                queueStore.enqueue(HealthSampleEntity("gw7_sleep_hr_$now", "heart_rate", hr.toDouble(), now, now))
-                                onSamplesQueued()
-                            }
-                            if (now - lastHrvSaved >= 3_600_000L && sleepIbis.size >= 8) {
-                                var sumSq = 0.0
-                                for (i in 1 until sleepIbis.size) {
-                                    val diff = (sleepIbis[i] - sleepIbis[i - 1]).toDouble()
-                                    sumSq += diff * diff
-                                }
-                                val rmssd = sqrt(sumSq / (sleepIbis.size - 1))
-                                queueStore.enqueue(HealthSampleEntity("gw7_sleep_hrv_$now", "hrv", rmssd, now, now))
-                                onSamplesQueued()
-                                sleepIbis.clear()
-                                lastHrvSaved = now
-                            }
-                        }
-                        override fun onFlushCompleted() = Unit
-                        override fun onError(error: HealthTracker.TrackerError) = Unit
-                    })
-                    sleepTrackers.add(hrTracker)
-                }
-            }
-
-            if (supported.contains(HealthTrackerType.SKIN_TEMPERATURE_CONTINUOUS)) {
-                trackingService?.getHealthTracker(HealthTrackerType.SKIN_TEMPERATURE_CONTINUOUS)?.let { tempTracker ->
-                    tempTracker.setEventListener(object : HealthTracker.TrackerEventListener {
-                        override fun onDataReceived(list: MutableList<DataPoint>) {
-                            val now = System.currentTimeMillis()
-                            if (now - lastTempSaved >= 900_000L) {
-                                val temp = list.lastOrNull()?.getValue(ValueKey.SkinTemperatureSet.OBJECT_TEMPERATURE) ?: 0f
-                                if (temp > 20f) {
-                                    lastTempSaved = now
-                                    queueStore.enqueue(HealthSampleEntity("gw7_sleep_temp_$now", "skin_temp", temp.toDouble(), now, now))
-                                    onSamplesQueued()
-                                }
-                            }
-                        }
-                        override fun onFlushCompleted() = Unit
-                        override fun onError(error: HealthTracker.TrackerError) = Unit
-                    })
-                    sleepTrackers.add(tempTracker)
-                }
-            }
+            // Duty-cycled sleep sampling: 25s burst every 15 min saves ~97% optical LED power
+            scheduleNextSleepBurst(delayMs = 60_000L)
             measureStateSetter = SensorMeasureState(
                 false,
                 "Сон",
                 if (auto) "Авто-сон включён" else "Ночной трекер сна включён"
             )
             scheduleNextNightSpO2()
+        }
+    }
+
+    private fun scheduleNextSleepBurst(delayMs: Long = 900_000L) {
+        sleepDutyCycleRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable {
+            if (_isSleepTracking.value) {
+                runSleepDutyBurst()
+                scheduleNextSleepBurst(900_000L)
+            }
+        }
+        sleepDutyCycleRunnable = r
+        mainHandler.postDelayed(r, delayMs)
+    }
+
+    private fun runSleepDutyBurst() {
+        if (!_isSleepTracking.value || _measureState.value.isMeasuring) return
+        val supported = trackingService?.trackingCapability?.supportHealthTrackerTypes ?: emptyList()
+        sleepBurstCount++
+
+        if (supported.contains(HealthTrackerType.HEART_RATE_CONTINUOUS)) {
+            val hrTracker = trackingService?.getHealthTracker(HealthTrackerType.HEART_RATE_CONTINUOUS)
+            if (hrTracker != null) {
+                val burstIbis = mutableListOf<Int>()
+                var burstHr = 0
+                var gotOnWrist = false
+                val endBurst = Runnable {
+                    runCatching { hrTracker.unsetEventListener() }
+                    sleepTrackers.remove(hrTracker)
+                    val now = System.currentTimeMillis()
+                    if (gotOnWrist) {
+                        sleepOffWristStreak = 0
+                        BridgeRepository.recordOnWrist(now)
+                        if (burstHr > 0) {
+                            BridgeRepository.setLatestHeartRate(burstHr)
+                            queueStore.enqueue(HealthSampleEntity("gw7_sleep_hr_$now", "heart_rate", burstHr.toDouble(), now, now))
+                        }
+                        if (sleepBurstCount % 4 == 0 && burstIbis.size >= 6) {
+                            var sumSq = 0.0
+                            for (i in 1 until burstIbis.size) {
+                                val diff = (burstIbis[i] - burstIbis[i - 1]).toDouble()
+                                sumSq += diff * diff
+                            }
+                            val rmssd = sqrt(sumSq / (burstIbis.size - 1))
+                            queueStore.enqueue(HealthSampleEntity("gw7_sleep_hrv_$now", "hrv", rmssd, now, now))
+                        }
+                        onSamplesQueued()
+                    } else if (isAutoSleepSession) {
+                        sleepOffWristStreak++
+                        if (sleepOffWristStreak >= 2) {
+                            stopSleepTracking(manual = false)
+                        }
+                    }
+                }
+                sleepTrackers.add(hrTracker)
+                mainHandler.postDelayed(endBurst, 25_000L)
+                hrTracker.setEventListener(object : HealthTracker.TrackerEventListener {
+                    override fun onDataReceived(list: MutableList<DataPoint>) {
+                        for (dp in list) {
+                            val hr = dp.getValue(ValueKey.HeartRateSet.HEART_RATE)
+                            val st = dp.getValue(ValueKey.HeartRateSet.HEART_RATE_STATUS)
+                            if (st == 1 && hr > 0) {
+                                gotOnWrist = true
+                                burstHr = hr
+                            }
+                            dp.getValue(ValueKey.HeartRateSet.IBI_LIST)?.let { ibis ->
+                                burstIbis.addAll(ibis.filter { it in 300..2000 })
+                            }
+                        }
+                    }
+                    override fun onFlushCompleted() = Unit
+                    override fun onError(error: HealthTracker.TrackerError) {
+                        mainHandler.removeCallbacks(endBurst)
+                        runCatching { hrTracker.unsetEventListener() }
+                        sleepTrackers.remove(hrTracker)
+                    }
+                })
+            }
+        }
+
+        // Sample skin temperature every 30 min (every 2nd burst)
+        if (sleepBurstCount % 2 == 0 && supported.contains(HealthTrackerType.SKIN_TEMPERATURE_ON_DEMAND)) {
+            val tempTracker = trackingService?.getHealthTracker(HealthTrackerType.SKIN_TEMPERATURE_ON_DEMAND) ?: return
+            val tempTimeout = Runnable {
+                runCatching { tempTracker.unsetEventListener() }
+                sleepTrackers.remove(tempTracker)
+            }
+            sleepTrackers.add(tempTracker)
+            mainHandler.postDelayed(tempTimeout, 15_000L)
+            tempTracker.setEventListener(object : HealthTracker.TrackerEventListener {
+                override fun onDataReceived(list: MutableList<DataPoint>) {
+                    val temp = list.lastOrNull()?.getValue(ValueKey.SkinTemperatureSet.OBJECT_TEMPERATURE) ?: 0f
+                    if (temp > 20f) {
+                        mainHandler.removeCallbacks(tempTimeout)
+                        runCatching { tempTracker.unsetEventListener() }
+                        sleepTrackers.remove(tempTracker)
+                        val now = System.currentTimeMillis()
+                        queueStore.enqueue(HealthSampleEntity("gw7_sleep_temp_$now", "skin_temp", temp.toDouble(), now, now))
+                        onSamplesQueued()
+                    }
+                }
+                override fun onFlushCompleted() = Unit
+                override fun onError(error: HealthTracker.TrackerError) {
+                    mainHandler.removeCallbacks(tempTimeout)
+                    runCatching { tempTracker.unsetEventListener() }
+                    sleepTrackers.remove(tempTracker)
+                }
+            })
         }
     }
 
@@ -846,7 +891,7 @@ class SamsungSensorManager(
     }
 
     private fun runSilentNightSpO2() {
-        if (!_isSleepTracking.value || _measureState.value.isMeasuring) return
+        if (ecoModeEnabled || !_isSleepTracking.value || _measureState.value.isMeasuring) return
         val supported = trackingService?.trackingCapability?.supportHealthTrackerTypes ?: emptyList()
         if (!supported.contains(HealthTrackerType.SPO2_ON_DEMAND)) return
         val tracker = trackingService?.getHealthTracker(HealthTrackerType.SPO2_ON_DEMAND) ?: return
@@ -887,6 +932,10 @@ class SamsungSensorManager(
         isAutoSleepSession = false
         sleepSpO2Runnable?.let { mainHandler.removeCallbacks(it) }
         sleepSpO2Runnable = null
+        sleepDutyCycleRunnable?.let { mainHandler.removeCallbacks(it) }
+        sleepDutyCycleRunnable = null
+        sleepDutyCycleRunnable?.let { mainHandler.removeCallbacks(it) }
+        sleepDutyCycleRunnable = null
         runCatching { silentSpO2Tracker?.unsetEventListener() }
         silentSpO2Tracker = null
         sleepTrackers.forEach { runCatching { it.unsetEventListener() } }
@@ -994,5 +1043,21 @@ class SamsungSensorManager(
             onSweatLossCompleted(json)
             workoutSweatMl = 0f
         }
+    }
+
+    fun scheduleHrRecoveryCheck() {
+        val endHr = BridgeRepository.latestHeartRate.value
+        if (endHr <= 0) return
+        mainHandler.postDelayed({
+            if (_measureState.value.isMeasuring) return@postDelayed
+            probeOnWristAndRest { onWrist, afterHr ->
+                if (onWrist && afterHr > 0 && endHr > afterHr) {
+                    val drop = endHr - afterHr
+                    val ts = System.currentTimeMillis()
+                    queueStore.enqueue(HealthSampleEntity("gw7_hrr_$ts", "hr_recovery", drop.toDouble(), ts, ts))
+                    onSamplesQueued()
+                }
+            }
+        }, 60_000L)
     }
 }

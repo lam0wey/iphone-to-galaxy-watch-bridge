@@ -58,6 +58,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     @Published private(set) var watchSensorStatusText: String = ""
     @Published private(set) var watchSensorProgress: Int = 0
     @Published private(set) var watchSleepTracking: Bool = false
+    @Published var watchEcoMode: Bool = UserDefaults.standard.bool(forKey: "bridge_watch_eco_mode")
 
     let healthKit = HealthKitManager()
 
@@ -327,6 +328,13 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     func setWatchScreenTimeout(_ ms: Int) {
         UserDefaults.standard.set(ms, forKey: watchTimeoutDefaultsKey)
         sendJsonFrame(type: .deviceControl, dict: ["action": "setScreenTimeout", "value": ms])
+    }
+
+    func setWatchEcoMode(_ enabled: Bool) {
+        watchEcoMode = enabled
+        UserDefaults.standard.set(enabled, forKey: "bridge_watch_eco_mode")
+        sendJsonFrame(type: .deviceControl, dict: ["action": "setEcoMode", "value": enabled])
+        log(enabled ? "Watch Eco Mode: ON" : "Watch Eco Mode: OFF")
     }
 
     func syncHealthSummaryToWatch() {
@@ -952,6 +960,9 @@ extension BluetoothBridgeManager: CBPeripheralDelegate {
         let savedTimeout = UserDefaults.standard.integer(forKey: watchTimeoutDefaultsKey)
         if savedTimeout >= 5000 {
             sendJsonFrame(type: .deviceControl, dict: ["action": "setScreenTimeout", "value": savedTimeout])
+        }
+        if watchEcoMode {
+            sendJsonFrame(type: .deviceControl, dict: ["action": "setEcoMode", "value": true])
         }
         requestWatchStatus()
         syncHealthSummaryToWatch()

@@ -154,6 +154,63 @@ struct HealthHistoryView: View {
 
         return VStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 12) {
+                Label("Кардио и восстановление", systemImage: "bolt.heart.fill")
+                    .font(.headline)
+                    .foregroundStyle(.pink)
+
+                HStack(spacing: 10) {
+                    statPill(
+                        title: "Пульс покоя",
+                        value: snap.restingHrBpm > 0 ? "\(snap.restingHrBpm)" : "—",
+                        color: .red
+                    )
+                    statPill(
+                        title: "Восст. (1м)",
+                        value: snap.latestHrRecoveryBpm > 0 ? "-\(snap.latestHrRecoveryBpm)" : "—",
+                        color: .green
+                    )
+                    statPill(
+                        title: "VO2 Max",
+                        value: snap.vo2MaxEstimate > 0 ? String(format: "%.1f", snap.vo2MaxEstimate) : "—",
+                        color: .cyan
+                    )
+                }
+                if snap.vo2MaxEstimate > 0 {
+                    Text("Кардиовыносливость: \(snap.vo2MaxLevel)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(18)
+            .liquidGlass(cornerRadius: 24)
+
+            if !snap.trends.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    Label("Тренды (7 дней)", systemImage: "chart.line.uptrend.xyaxis")
+                        .font(.headline)
+                        .foregroundStyle(.orange)
+
+                    ForEach(snap.trends) { trend in
+                        Divider().overlay(Color.white.opacity(0.1))
+                        HStack(spacing: 10) {
+                            Image(systemName: trend.isUp ? "arrow.up.right.circle.fill" : "arrow.down.right.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(trend.isPositive ? .green : .orange)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(trend.title)
+                                    .font(.subheadline.weight(.semibold))
+                                Text(trend.detail)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                    }
+                }
+                .padding(18)
+                .liquidGlass(cornerRadius: 24)
+            }
+            VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Label("Шаги (7 дней)", systemImage: "figure.walk")
                         .font(.headline)
@@ -410,6 +467,7 @@ struct HealthHistoryView: View {
         case "ambient_temp": return "Темп. среды"
         case "eda": return "EDA"
         case "sleep": return "Сон"
+        case "hr_recovery": return "Восстановление пульса"
         default: return metric
         }
     }
@@ -424,6 +482,8 @@ struct HealthHistoryView: View {
         case "sleep":
             let m = Int(s.value)
             return "\(m / 60)ч \(m % 60)м"
+        case "hr_recovery":
+            return "-\(Int(s.value)) уд/мин"
         default: return String(format: "%.1f", s.value)
         }
     }

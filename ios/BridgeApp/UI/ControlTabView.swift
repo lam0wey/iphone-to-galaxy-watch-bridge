@@ -38,6 +38,7 @@ struct ControlTabView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
+                    ecoModeCard
                     alarmsCard
                     muteCard
                     diagnosticsCard
@@ -49,6 +50,26 @@ struct ControlTabView: View {
             .scrollContentBackground(.hidden)
             .navigationTitle("Управление")
         }
+    }
+
+    private var ecoModeCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle(isOn: Binding(
+                get: { bridge.watchEcoMode },
+                set: { bridge.setWatchEcoMode($0) }
+            )) {
+                Label("Эко-режим часов", systemImage: "leaf.fill")
+                    .font(.headline)
+                    .foregroundStyle(.green)
+            }
+            .tint(.green)
+
+            Text("Отключает ночной SpO2, авто-распознавание тренировок и напоминания о разминке; синхронизация каждые 15 минут.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(16)
+        .liquidGlass(cornerRadius: 22)
     }
 
     private var alarmsCard: some View {

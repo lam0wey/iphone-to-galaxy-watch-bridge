@@ -14,6 +14,10 @@ object DeviceControlHandler {
     private const val PREFS = "bridge_device_prefs"
     private const val KEY_TIMEOUT_MS = "screen_timeout_ms"
     private const val KEY_BRIGHTNESS = "screen_brightness"
+    private const val KEY_ECO_MODE = "eco_mode"
+
+    fun isEcoMode(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ECO_MODE, false)
 
     fun applySavedSettings(context: Context) {
         if (!Settings.System.canWrite(context)) return
@@ -66,6 +70,10 @@ object DeviceControlHandler {
                     message = "WRITE_SETTINGS not granted"
                 }
             }
+            "setEcoMode" -> {
+                val enabled = obj.optBoolean("value", false)
+                prefs.edit().putBoolean(KEY_ECO_MODE, enabled).apply()
+            }
         }
 
         val stat = StatFs(context.filesDir.absolutePath)
@@ -82,6 +90,7 @@ object DeviceControlHandler {
             put("totalStorageMb", totalMb)
             put("canWriteSettings", Settings.System.canWrite(context))
             put("screenTimeoutMs", currentTimeout)
+            put("ecoMode", isEcoMode(context))
         }.toString().toByteArray(Charsets.UTF_8)
     }
 }
