@@ -151,7 +151,7 @@ class SamsungSensorManager(
                         queueStore.enqueue(HealthSampleEntity("gw7_spo2_$ts", "spo2", spo2.toDouble(), ts, ts))
                         onSamplesQueued()
                         stopActiveMeasurement()
-                        _measureState.value = SensorMeasureState(false, "SpO2", "SpO2: $spo2%", 100)
+                        _measureState.value = SensorMeasureState(false, "SpO2", "SpO2: $spo2%", progressPercent = 100)
                     }
                 }
                 override fun onFlushCompleted() = Unit
@@ -181,7 +181,7 @@ class SamsungSensorManager(
                         queueStore.enqueue(HealthSampleEntity("gw7_skin_temp_$ts", "skin_temp", temp.toDouble(), ts, ts))
                         onSamplesQueued()
                         stopActiveMeasurement()
-                        _measureState.value = SensorMeasureState(false, "Температура", String.format("%.1f°C", temp), 100)
+                        _measureState.value = SensorMeasureState(false, "Температура", String.format("%.1f°C", temp), progressPercent = 100)
                     }
                 }
                 override fun onFlushCompleted() = Unit
@@ -331,7 +331,7 @@ class SamsungSensorManager(
                         }.toString().toByteArray(Charsets.UTF_8)
                         onBiaCompleted(json)
                         stopActiveMeasurement()
-                        _measureState.value = SensorMeasureState(false, "Состав тела", "BIA отправлен на iPhone", 100)
+                        _measureState.value = SensorMeasureState(false, "Состав тела", "BIA отправлен на iPhone", progressPercent = 100)
                     }
                 }
                 override fun onFlushCompleted() = Unit
@@ -380,10 +380,10 @@ class SamsungSensorManager(
                             queueStore.enqueue(HealthSampleEntity("gw7_hrv_$ts", "hrv", rmssd, ts, ts))
                             onSamplesQueued()
                             stopActiveMeasurement()
-                            _measureState.value = SensorMeasureState(false, "HRV", "HRV: ${rmssd.toInt()} мс", 100)
+                            _measureState.value = SensorMeasureState(false, "HRV", "HRV: ${rmssd.toInt()} мс", progressPercent = 100)
                         } else {
                             stopActiveMeasurement()
-                            _measureState.value = SensorMeasureState(false, "HRV", "Мало данных — держите руку ровно", 0)
+                            _measureState.value = SensorMeasureState(false, "HRV", "Мало данных — держите руку ровно", progressPercent = 0)
                         }
                     }
                 }
