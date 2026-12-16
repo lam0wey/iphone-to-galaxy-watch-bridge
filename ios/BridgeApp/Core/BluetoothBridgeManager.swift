@@ -621,7 +621,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     private func recordSentPhoto(id: String, fileName: String, sizeBytes: Int64) {
         let entry = SentPhotoRecord(id: id, fileName: fileName, sizeBytes: sizeBytes, verified: false, sentAt: Date())
         sentPhotosHistory.insert(entry, at: 0)
-        if sentPhotosHistory.count > 20 { sentPhotosHistory.removeLast() }
+        if sentPhotosHistory.count > 100 { sentPhotosHistory.removeLast() }
     }
 
     private func log(_ message: String) {

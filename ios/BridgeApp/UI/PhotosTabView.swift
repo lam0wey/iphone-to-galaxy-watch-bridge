@@ -5,6 +5,7 @@ struct PhotosTabView: View {
     @ObservedObject var bridge: BluetoothBridgeManager
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var useWifiTurbo = false
+    @State private var exportStatusText: String = ""
 
     var body: some View {
         NavigationStack {
@@ -63,13 +64,12 @@ struct PhotosTabView: View {
         VStack(spacing: 12) {
             PhotosPicker(
                 selection: $selectedPhotoItems,
-                maxSelectionCount: 10,
                 matching: .images
             ) {
                 HStack {
                     Image(systemName: "photo.on.rectangle.angled")
                         .font(.title3)
-                    Text("Выбрать оригиналы фото (до 10)")
+                    Text("Выбрать оригиналы фото")
                         .font(.headline)
                 }
                 .frame(maxWidth: .infinity)
@@ -89,11 +89,14 @@ struct PhotosTabView: View {
                 guard !newItems.isEmpty else { return }
                 Task {
                     var prepared: [PreparedOriginalPhoto] = []
+                    let total = newItems.count
                     for (idx, item) in newItems.enumerated() {
+                        exportStatusText = "Подготовка \(idx + 1) из \(total)..."
                         if let p = try? await PhotoExportHelper.exportOriginal(from: item, index: idx) {
                             prepared.append(p)
                         }
                     }
+                    exportStatusText = ""
                     prepared.sort {
                         $0.fileName.localizedStandardCompare($1.fileName) == .orderedAscending
                     }
@@ -102,6 +105,12 @@ struct PhotosTabView: View {
                     }
                     selectedPhotoItems = []
                 }
+            }
+
+            if !exportStatusText.isEmpty {
+                Text(exportStatusText)
+                    .font(.caption)
+                    .foregroundStyle(.blue)
             }
 
             if !bridge.l2capReady {
