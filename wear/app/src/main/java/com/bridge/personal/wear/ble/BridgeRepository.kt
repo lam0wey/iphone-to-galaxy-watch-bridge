@@ -200,4 +200,22 @@ object BridgeRepository {
         _isWorkoutActive.value = active
         _activeWorkoutType.value = type
     }
+
+    @Volatile
+    var lastStepActivityMs: Long = System.currentTimeMillis()
+        private set
+
+    @Volatile
+    var recentStepsDuringSleep: Int = 0
+        private set
+
+    fun recordStepActivity(steps: Int, nowMs: Long = System.currentTimeMillis()) {
+        if (steps <= 0) return
+        lastStepActivityMs = nowMs
+        recentStepsDuringSleep += steps
+    }
+
+    fun resetSleepStepCounter() {
+        recentStepsDuringSleep = 0
+    }
 }

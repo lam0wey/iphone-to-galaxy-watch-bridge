@@ -23,6 +23,7 @@ class L2capBridgeServer(
         private const val TAG = "L2capBridgeServer"
     }
 
+    @Volatile
     private var serverSocket: BluetoothServerSocket? = null
     @Volatile
     private var activeSocket: BluetoothSocket? = null
@@ -37,6 +38,7 @@ class L2capBridgeServer(
     @Volatile
     private var running = false
 
+    @Synchronized
     fun start(): Int {
         if (running) return psm
         serverSocket = adapter.listenUsingInsecureL2capChannel()
@@ -66,8 +68,8 @@ class L2capBridgeServer(
                             try { socket.close() } catch (_: Exception) {}
                             if (activeSocket === socket) {
                                 activeSocket = null
+                                onClientDisconnected()
                             }
-                            onClientDisconnected()
                         }
                     }
                 } catch (e: IOException) {
@@ -89,14 +91,17 @@ class L2capBridgeServer(
         activeSocket = null
     }
 
+    @Synchronized
     fun restartServer(): Int {
+        if (!running) return 0
         closeActiveClient()
         try {
             serverSocket?.close()
         } catch (_: Exception) {
         }
-        serverSocket = adapter.listenUsingInsecureL2capChannel()
-        psm = serverSocket?.psm ?: 0
+        val next = runCatching { adapter.listenUsingInsecureL2capChannel() }.getOrNull()
+        serverSocket = next
+        psm = next?.psm ?: 0
         Log.i(TAG, "Restarted L2CAP server on PSM: $psm")
         return psm
     }

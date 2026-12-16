@@ -62,8 +62,9 @@ class SamsungSensorManager(
     private var trackingService: HealthTrackingService? = null
     private var activeTracker: HealthTracker? = null
     private var isServiceConnected = false
-    private var pendingAction: (() -> Unit)? = null
+    private val pendingActions = ArrayDeque<() -> Unit>()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var countdownRunnable: Runnable? = null
     private var countdownToken = 0
     private var latestSweatMl: Float = 0f
     private var workoutSweatTracker: HealthTracker? = null
@@ -129,8 +130,12 @@ class SamsungSensorManager(
         override fun onConnectionSuccess() {
             isServiceConnected = true
             Log.i(TAG, "Samsung HealthTrackingService connected")
-            pendingAction?.invoke()
-            pendingAction = null
+            val actions = synchronized(pendingActions) {
+                val copy = pendingActions.toList()
+                pendingActions.clear()
+                copy
+            }
+            actions.forEach { it.invoke() }
         }
 
         override fun onConnectionEnded() {
@@ -153,7 +158,9 @@ class SamsungSensorManager(
             action()
             return
         }
-        pendingAction = action
+        synchronized(pendingActions) {
+            pendingActions.addLast(action)
+        }
         if (trackingService == null) {
             trackingService = HealthTrackingService(connectionListener, context)
         }
@@ -162,7 +169,8 @@ class SamsungSensorManager(
 
     fun stopActiveMeasurement() {
         countdownToken++
-        mainHandler.removeCallbacksAndMessages(null)
+        countdownRunnable?.let { mainHandler.removeCallbacks(it) }
+        countdownRunnable = null
         if (_measureState.value.activeSensor == "Пот" && latestSweatMl > 0f) {
             val json = JSONObject().apply {
                 put("timestampMs", System.currentTimeMillis())
@@ -215,7 +223,7 @@ class SamsungSensorManager(
                     countdownSec = sec,
                     progressPercent = 0
                 )
-                mainHandler.postDelayed({ tick(sec - 1) }, 1000L)
+                mainHandler.postDelayed({ tick(sec - 1) }, 1000L).also { /* token guarded */ }
             } else {
                 runCatching {
                     val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
@@ -464,6 +472,7 @@ class SamsungSensorManager(
                 val tracker = trackingService?.getHealthTracker(HealthTrackerType.HEART_RATE_CONTINUOUS) ?: return@ensureConnected
                 activeTracker = tracker
                 val ibis = mutableListOf<Int>()
+                var latestHr = 0
                 val startMs = System.currentTimeMillis()
                 measureStateSetter = SensorMeasureState(true, "HRV", "Измерение HRV (20с)...", hint, 0, 0)
 
@@ -471,7 +480,10 @@ class SamsungSensorManager(
                 override fun onDataReceived(list: MutableList<DataPoint>) {
                     for (dp in list) {
                         val hr = dp.getValue(ValueKey.HeartRateSet.HEART_RATE)
-                        if (hr > 0) BridgeRepository.setLatestHeartRate(hr)
+                        if (hr > 0) {
+                            latestHr = hr
+                            BridgeRepository.setLatestHeartRate(hr)
+                        }
                         val ibiList = dp.getValue(ValueKey.HeartRateSet.IBI_LIST)
                         if (ibiList != null) {
                             ibis.addAll(ibiList.filter { it in 300..2000 })
@@ -491,6 +503,9 @@ class SamsungSensorManager(
                             val rmssd = sqrt(sumSq / (ibis.size - 1))
                             val ts = System.currentTimeMillis()
                             queueStore.enqueue(HealthSampleEntity("gw7_hrv_$ts", "hrv", rmssd, ts, ts))
+                            if (latestHr > 0) {
+                                queueStore.enqueue(HealthSampleEntity("gw7_hrv_hr_$ts", "heart_rate", latestHr.toDouble(), ts, ts))
+                            }
                             onSamplesQueued()
                             stopActiveMeasurement()
                             measureStateSetter = SensorMeasureState(false, "HRV", "HRV: ${rmssd.toInt()} мс", progressPercent = 100)
@@ -708,49 +723,38 @@ class SamsungSensorManager(
         if (_isSleepTracking.value) stopSleepTracking(manual = true) else startSleepTracking(auto = false)
     }
 
-    fun startSleepTracking(auto: Boolean = false) {
+    fun startSleepTracking(auto: Boolean = false, customStartMs: Long = System.currentTimeMillis()) {
         ensureConnected {
             if (_isSleepTracking.value) return@ensureConnected
             val supported = trackingService?.trackingCapability?.supportHealthTrackerTypes ?: emptyList()
-            sleepStartMs = System.currentTimeMillis()
+            sleepStartMs = customStartMs
             isAutoSleepSession = auto
+            BridgeRepository.resetSleepStepCounter()
             _isSleepTracking.value = true
 
             var lastHrSaved = 0L
             var lastTempSaved = 0L
-
-            if (supported.contains(HealthTrackerType.ACCELEROMETER_CONTINUOUS)) {
-                trackingService?.getHealthTracker(HealthTrackerType.ACCELEROMETER_CONTINUOUS)?.let { acc ->
-                    acc.setEventListener(object : HealthTracker.TrackerEventListener {
-                        override fun onDataReceived(list: MutableList<DataPoint>) {
-                            // Continuous motion monitoring keeps sensor pipeline active overnight
-                            list.lastOrNull()?.let { dp ->
-                                val mag = abs(dp.getValue(ValueKey.AccelerometerSet.ACCELEROMETER_X)) +
-                                    abs(dp.getValue(ValueKey.AccelerometerSet.ACCELEROMETER_Y)) +
-                                    abs(dp.getValue(ValueKey.AccelerometerSet.ACCELEROMETER_Z))
-                                if (mag < 0) Log.v(TAG, "acc $mag")
-                            }
-                        }
-                        override fun onFlushCompleted() = Unit
-                        override fun onError(error: HealthTracker.TrackerError) = Unit
-                    })
-                    sleepTrackers.add(acc)
-                }
-            }
+            var lastOnWristMs = System.currentTimeMillis()
 
             if (supported.contains(HealthTrackerType.HEART_RATE_CONTINUOUS)) {
                 trackingService?.getHealthTracker(HealthTrackerType.HEART_RATE_CONTINUOUS)?.let { hrTracker ->
                     hrTracker.setEventListener(object : HealthTracker.TrackerEventListener {
                         override fun onDataReceived(list: MutableList<DataPoint>) {
                             val now = System.currentTimeMillis()
-                            if (now - lastHrSaved >= 300_000L) {
-                                val hr = list.lastOrNull()?.getValue(ValueKey.HeartRateSet.HEART_RATE) ?: 0
-                                if (hr > 0) {
-                                    lastHrSaved = now
-                                    BridgeRepository.setLatestHeartRate(hr)
-                                    queueStore.enqueue(HealthSampleEntity("gw7_sleep_hr_$now", "heart_rate", hr.toDouble(), now, now))
-                                    onSamplesQueued()
-                                }
+                            val dp = list.lastOrNull() ?: return
+                            val hr = dp.getValue(ValueKey.HeartRateSet.HEART_RATE)
+                            val hrStatus = dp.getValue(ValueKey.HeartRateSet.HEART_RATE_STATUS)
+                            if (hrStatus == 1 && hr > 0) {
+                                lastOnWristMs = now
+                            } else if (isAutoSleepSession && now - lastOnWristMs > 15 * 60_000L) {
+                                mainHandler.post { stopSleepTracking(manual = false) }
+                                return
+                            }
+                            if (now - lastHrSaved >= 300_000L && hr > 0) {
+                                lastHrSaved = now
+                                BridgeRepository.setLatestHeartRate(hr)
+                                queueStore.enqueue(HealthSampleEntity("gw7_sleep_hr_$now", "heart_rate", hr.toDouble(), now, now))
+                                onSamplesQueued()
                             }
                         }
                         override fun onFlushCompleted() = Unit
@@ -798,15 +802,67 @@ class SamsungSensorManager(
         val endMs = System.currentTimeMillis()
         if (sleepStartMs > 0L && endMs > sleepStartMs) {
             val mins = ((endMs - sleepStartMs) / 60_000L).coerceAtLeast(1L)
-            queueStore.enqueue(
-                HealthSampleEntity("gw7_sleep_$sleepStartMs", "sleep", mins.toDouble(), sleepStartMs, endMs)
-            )
-            onSamplesQueued()
-            measureStateSetter = SensorMeasureState(false, "Сон", "Сон сохранён: $mins мин")
+            if (manual || mins >= 10L) {
+                queueStore.enqueue(
+                    HealthSampleEntity("gw7_sleep_$sleepStartMs", "sleep", mins.toDouble(), sleepStartMs, endMs)
+                )
+                onSamplesQueued()
+                measureStateSetter = SensorMeasureState(false, "Сон", "Сон сохранён: $mins мин")
+            }
         }
         sleepStartMs = 0L
         _isSleepTracking.value = false
         emitStatusToPhone()
+    }
+
+    fun probeOnWristAndRest(onResult: (onWrist: Boolean, hrBpm: Int) -> Unit) {
+        ensureConnected {
+            if (_measureState.value.isMeasuring || _isSleepTracking.value) {
+                onResult(false, 0)
+                return@ensureConnected
+            }
+            val supported = trackingService?.trackingCapability?.supportHealthTrackerTypes ?: emptyList()
+            if (!supported.contains(HealthTrackerType.HEART_RATE_CONTINUOUS)) {
+                onResult(false, 0)
+                return@ensureConnected
+            }
+            val tracker = trackingService?.getHealthTracker(HealthTrackerType.HEART_RATE_CONTINUOUS) ?: run {
+                onResult(false, 0)
+                return@ensureConnected
+            }
+            var finished = false
+            val timeoutRunnable = Runnable {
+                if (!finished) {
+                    finished = true
+                    runCatching { tracker.unsetEventListener() }
+                    onResult(false, 0)
+                }
+            }
+            mainHandler.postDelayed(timeoutRunnable, 6_000L)
+            tracker.setEventListener(object : HealthTracker.TrackerEventListener {
+                override fun onDataReceived(list: MutableList<DataPoint>) {
+                    if (finished) return
+                    val dp = list.lastOrNull() ?: return
+                    val status = dp.getValue(ValueKey.HeartRateSet.HEART_RATE_STATUS)
+                    val hr = dp.getValue(ValueKey.HeartRateSet.HEART_RATE)
+                    if (status == 1 && hr > 0) {
+                        finished = true
+                        mainHandler.removeCallbacks(timeoutRunnable)
+                        runCatching { tracker.unsetEventListener() }
+                        onResult(true, hr)
+                    }
+                }
+                override fun onFlushCompleted() = Unit
+                override fun onError(error: HealthTracker.TrackerError) {
+                    if (!finished) {
+                        finished = true
+                        mainHandler.removeCallbacks(timeoutRunnable)
+                        runCatching { tracker.unsetEventListener() }
+                        onResult(false, 0)
+                    }
+                }
+            })
+        }
     }
 
     fun startWorkoutSweatLoss(workoutType: String) {

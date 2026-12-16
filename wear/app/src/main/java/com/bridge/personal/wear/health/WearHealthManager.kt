@@ -56,6 +56,7 @@ class WearHealthManager(
             dataPoints.getData(DataType.STEPS).forEach { dp ->
                 val steps = dp.value.toDouble()
                 if (steps > 0) {
+                    BridgeRepository.recordStepActivity(steps.toInt(), System.currentTimeMillis())
                     val startMs = bootEpochMs + dp.startDurationFromBoot.toMillis()
                     val endMs = bootEpochMs + dp.endDurationFromBoot.toMillis()
                     val bucketSec = (startMs / 1000L / 60L) * 60L

@@ -67,6 +67,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     private var psmCharacteristic: CBCharacteristic?
 
     private var l2capChannel: CBL2CAPChannel?
+    private var activeOutputStream: OutputStream?
     private var incomingBuffer = Data()
     private let l2capWriteQueue = DispatchQueue(label: "com.bridge.l2cap.write")
     private let offlinePhotoServer = OfflinePhotoServer()
@@ -206,10 +207,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
         connectedPeripheral = nil
         controlCharacteristic = nil
         psmCharacteristic = nil
-        l2capChannel?.inputStream.close()
-        l2capChannel?.outputStream.close()
-        l2capChannel = nil
-        l2capReady = false
+        closeL2capChannel()
         l2capRetryCount = 0
         UserDefaults.standard.removeObject(forKey: lastWatchUuidKey)
         log("Connection reset; starting fresh scan")
@@ -529,8 +527,38 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
         }
     }
 
+    private func closeL2capChannel() {
+        if let ch = l2capChannel {
+            ch.inputStream.delegate = nil
+            ch.inputStream.remove(from: .main, forMode: .common)
+            ch.inputStream.close()
+            ch.outputStream.close()
+        }
+        l2capChannel = nil
+        l2capReady = false
+        l2capWriteQueue.async { [weak self] in
+            self?.activeOutputStream = nil
+        }
+    }
+
+    private func handlePartialWriteRecovery() {
+        log("L2CAP partial write — resetting channel")
+        closeL2capChannel()
+        if let p = connectedPeripheral, p.state == .connected, let psmChar = psmCharacteristic {
+            if let ctrl = controlCharacteristic {
+                p.writeValue(Data("RESET_L2CAP".utf8), for: ctrl, type: .withResponse)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                if p.state == .connected {
+                    p.readValue(for: psmChar)
+                }
+            }
+        }
+    }
+
     private func writeL2capSync(_ data: Data) {
-        guard let out = l2capChannel?.outputStream else { return }
+        guard let out = activeOutputStream else { return }
+        var partialCorruption = false
         data.withUnsafeBytes { rawBuffer in
             guard let base = rawBuffer.bindMemory(to: UInt8.self).baseAddress else { return }
             var writtenTotal = 0
@@ -540,12 +568,21 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
                 if n > 0 {
                     writtenTotal += n
                     retries = 0
-                } else if n == 0 && out.streamStatus == .open && retries < 2000 {
+                } else if n == 0 && out.streamStatus == .open && retries < 400 {
                     retries += 1
                     Thread.sleep(forTimeInterval: 0.005)
                 } else {
+                    if writtenTotal > 0 && writtenTotal < data.count {
+                        partialCorruption = true
+                    }
                     break
                 }
+            }
+        }
+        if partialCorruption {
+            activeOutputStream = nil
+            DispatchQueue.main.async { [weak self] in
+                self?.handlePartialWriteRecovery()
             }
         }
     }
@@ -816,10 +853,7 @@ extension BluetoothBridgeManager: CBCentralManagerDelegate {
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         controlCharacteristic = nil
         psmCharacteristic = nil
-        l2capChannel?.inputStream.close()
-        l2capChannel?.outputStream.close()
-        l2capChannel = nil
-        l2capReady = false
+        closeL2capChannel()
         status = .connecting
         central.connect(peripheral, options: nil)
     }
@@ -884,11 +918,16 @@ extension BluetoothBridgeManager: CBPeripheralDelegate {
             return
         }
         l2capRetryCount = 0
+        closeL2capChannel()
         l2capChannel = channel
         channel.inputStream.delegate = self
-        channel.inputStream.schedule(in: .main, forMode: .default)
+        channel.inputStream.schedule(in: .main, forMode: .common)
         channel.inputStream.open()
         channel.outputStream.open()
+        let outStream = channel.outputStream
+        l2capWriteQueue.async { [weak self] in
+            self?.activeOutputStream = outStream
+        }
         l2capReady = true
         log("L2CAP channel ready (PSM \(channel.psm))")
         sendIphoneBattery()
@@ -908,10 +947,7 @@ extension BluetoothBridgeManager: StreamDelegate {
     func stream(_ aStream: Stream, handle eventCode: Stream.Event) {
         if eventCode == .endEncountered || eventCode == .errorOccurred {
             log("L2CAP stream closed/errored, scheduling recovery...")
-            l2capChannel?.inputStream.close()
-            l2capChannel?.outputStream.close()
-            l2capChannel = nil
-            l2capReady = false
+            closeL2capChannel()
             if let p = connectedPeripheral, p.state == .connected, let psmChar = psmCharacteristic {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
                     if p.state == .connected {

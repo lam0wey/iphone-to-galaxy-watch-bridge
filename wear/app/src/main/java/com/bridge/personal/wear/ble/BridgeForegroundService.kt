@@ -341,24 +341,41 @@ class BridgeForegroundService : Service() {
     }
 
     private fun evaluateAutoSleep() {
-        val cal = java.util.Calendar.getInstance()
-        val hour = cal.get(java.util.Calendar.HOUR_OF_DAY)
-        val minute = cal.get(java.util.Calendar.MINUTE)
-        val inNightWindow = hour >= 23 || hour < 7 || (hour == 7 && minute < 30)
         val charging = isWatchCharging()
-
         if (charging) {
             if (samsungSensorManager.isSleepTracking.value) {
                 samsungSensorManager.stopSleepTracking(manual = false)
             }
-        } else if (inNightWindow) {
-            if (!samsungSensorManager.isSleepTracking.value && !samsungSensorManager.autoSleepDismissedTonight) {
-                samsungSensorManager.startSleepTracking(auto = true)
-            }
-        } else {
-            samsungSensorManager.autoSleepDismissedTonight = false
-            if (samsungSensorManager.isSleepTracking.value && samsungSensorManager.isAutoSleepSession) {
+            return
+        }
+        if (BridgeRepository.isWorkoutActive.value) return
+
+        val cal = java.util.Calendar.getInstance()
+        val hour = cal.get(java.util.Calendar.HOUR_OF_DAY)
+        val isNight = hour >= 21 || hour < 11
+
+        if (samsungSensorManager.isSleepTracking.value && samsungSensorManager.isAutoSleepSession) {
+            if (BridgeRepository.recentStepsDuringSleep >= 25) {
                 samsungSensorManager.stopSleepTracking(manual = false)
+            }
+            return
+        }
+
+        if (!isNight && BridgeRepository.recentStepsDuringSleep >= 25) {
+            samsungSensorManager.autoSleepDismissedTonight = false
+        }
+
+        if (!samsungSensorManager.isSleepTracking.value && !samsungSensorManager.autoSleepDismissedTonight) {
+            val idleMs = System.currentTimeMillis() - BridgeRepository.lastStepActivityMs
+            val requiredIdleMs = if (isNight) 20 * 60_000L else 30 * 60_000L
+            val maxRestHr = if (isNight) 85 else 75
+            if (idleMs >= requiredIdleMs) {
+                samsungSensorManager.probeOnWristAndRest { onWrist, hrBpm ->
+                    if (onWrist && hrBpm in 35..maxRestHr && !isWatchCharging() && !BridgeRepository.isWorkoutActive.value) {
+                        val backdatedStart = System.currentTimeMillis() - idleMs.coerceAtMost(30 * 60_000L)
+                        samsungSensorManager.startSleepTracking(auto = true, customStartMs = backdatedStart)
+                    }
+                }
             }
         }
     }

@@ -616,8 +616,9 @@ final class HealthKitManager: ObservableObject {
         var latestTempTs: Int64 = 0
         var latestAmbientTs: Int64 = 0
         var latestEdaTs: Int64 = 0
+        var sleepIntervals: [(Int64, Int64)] = []
 
-        for s in localSamples.values where s.startMs >= startOfDayMs {
+        for s in localSamples.values where s.startMs >= startOfDayMs || (s.metric == "sleep" && s.endMs >= startOfDayMs) {
             switch s.metric {
             case "heart_rate":
                 let v = Int(s.value)
@@ -656,11 +657,25 @@ final class HealthKitManager: ObservableObject {
             case "floors":
                 ext.floorsToday += Int(s.value)
             case "sleep":
-                let mins = max(Int((s.endMs - s.startMs) / 60_000), 0)
-                ext.sleepMinutes += mins
+                if s.endMs > s.startMs {
+                    sleepIntervals.append((s.startMs, s.endMs))
+                }
             default:
                 break
             }
+        }
+        if !sleepIntervals.isEmpty {
+            let sorted = sleepIntervals.sorted { $0.0 < $1.0 }
+            var merged: [(Int64, Int64)] = [sorted[0]]
+            for interval in sorted.dropFirst() {
+                if interval.0 <= merged[merged.count - 1].1 {
+                    merged[merged.count - 1].1 = max(merged[merged.count - 1].1, interval.1)
+                } else {
+                    merged.append(interval)
+                }
+            }
+            let totalMs = merged.reduce(Int64(0)) { $0 + max($1.1 - $1.0, 0) }
+            ext.sleepMinutes = Int(totalMs / 60_000)
         }
         ext.minHeartRate = hrValues.min() ?? 0
         ext.maxHeartRate = hrValues.max() ?? 0
