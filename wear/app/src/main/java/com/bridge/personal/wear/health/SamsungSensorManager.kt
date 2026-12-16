@@ -76,6 +76,7 @@ class SamsungSensorManager(
     private var sleepDutyCycleRunnable: Runnable? = null
     private var activeBurstEndRunnable: Runnable? = null
     private var activeTempTimeoutRunnable: Runnable? = null
+    private var measureTimeoutRunnable: Runnable? = null
     private var hrRecoveryRunnable: Runnable? = null
     private var silentSpO2Tracker: HealthTracker? = null
     private var sleepBurstCount: Int = 0
@@ -181,6 +182,8 @@ class SamsungSensorManager(
         countdownToken++
         countdownRunnable?.let { mainHandler.removeCallbacks(it) }
         countdownRunnable = null
+        measureTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        measureTimeoutRunnable = null
         if (_measureState.value.activeSensor == "Пот" && latestSweatMl > 0f) {
             val json = JSONObject().apply {
                 put("timestampMs", System.currentTimeMillis())
@@ -256,13 +259,9 @@ class SamsungSensorManager(
         activeBurstEndRunnable = null
         activeTempTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
         activeTempTimeoutRunnable = null
-        activeBurstEndRunnable?.let { mainHandler.removeCallbacks(it) }
-        activeBurstEndRunnable = null
-        activeTempTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
-        activeTempTimeoutRunnable = null
+        measureTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        measureTimeoutRunnable = null
         cancelHrRecoveryCheck()
-        sleepDutyCycleRunnable?.let { mainHandler.removeCallbacks(it) }
-        sleepDutyCycleRunnable = null
         runCatching { silentSpO2Tracker?.unsetEventListener() }
         silentSpO2Tracker = null
         if (_isSleepTracking.value) stopSleepTracking(manual = false)
@@ -299,6 +298,12 @@ class SamsungSensorManager(
                     measureStateSetter = SensorMeasureState(false, "SpO2", "Ошибка SpO2: ${error.name}")
                 }
             })
+            val timeout = Runnable {
+                stopActiveMeasurement()
+                measureStateSetter = SensorMeasureState(false, "SpO2", "Таймаут SpO2 — держите руку неподвижно")
+            }
+            measureTimeoutRunnable = timeout
+            mainHandler.postDelayed(timeout, 45_000L)
         }
         }
     }
@@ -339,6 +344,12 @@ class SamsungSensorManager(
                     measureStateSetter = SensorMeasureState(false, "Температура", "Ошибка: ${error.name}")
                 }
             })
+            val timeout = Runnable {
+                stopActiveMeasurement()
+                measureStateSetter = SensorMeasureState(false, "Температура", "Таймаут температуры — прижмите часы")
+            }
+            measureTimeoutRunnable = timeout
+            mainHandler.postDelayed(timeout, 25_000L)
         }
         }
     }

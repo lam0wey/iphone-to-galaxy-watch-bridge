@@ -131,9 +131,10 @@ class WearHealthManager(
                 val ts = bootEpochMs + dp.timeDurationFromBoot.toMillis()
                 if (dp.value > 0) BridgeRepository.recordOnWrist(System.currentTimeMillis())
                 BridgeRepository.setLatestHeartRate(dp.value.toInt())
+                val bucketSec = (ts / 1000L / 60L) * 60L
                 queueStore.enqueue(
                     HealthSampleEntity(
-                        syncId = "gw7_heart_rate_$ts",
+                        syncId = "gw7_heart_rate_$bucketSec",
                         metric = "heart_rate",
                         value = dp.value,
                         startMs = ts,
@@ -154,8 +155,7 @@ class WearHealthManager(
                     DataType.STEPS,
                     DataType.CALORIES,
                     DataType.DISTANCE,
-                    DataType.FLOORS,
-                    DataType.HEART_RATE_BPM
+                    DataType.FLOORS
                 )
             )
             .build()

@@ -708,7 +708,9 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
                 lastSyncDate = Date()
                 healthKit.ingestBatch(batch.samples) { [weak self] ackIds in
                     self?.sendJsonFrame(type: .healthAck, dict: ["syncIds": ackIds])
-                    self?.syncHealthSummaryToWatch()
+                    if batch.samples.count < 50 {
+                        self?.syncHealthSummaryToWatch()
+                    }
                 }
                 log("Synced \(batch.samples.count) health samples")
             }

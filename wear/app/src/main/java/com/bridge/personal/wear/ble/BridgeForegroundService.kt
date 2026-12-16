@@ -42,6 +42,7 @@ import androidx.core.app.NotificationCompat
 import com.bridge.personal.wear.MainActivity
 import com.bridge.personal.wear.alarms.AlarmScheduler
 import com.bridge.personal.wear.health.HealthQueueStore
+import com.bridge.personal.wear.health.HealthSampleEntity
 import com.bridge.personal.wear.health.SamsungSensorManager
 import com.bridge.personal.wear.health.WearHealthManager
 import com.bridge.personal.wear.photos.PhotoReceiver
@@ -114,7 +115,8 @@ class BridgeForegroundService : Service() {
     @Volatile
     private var lastL2capTxMs = 0L
     private var lastHealthFlushMs = 0L
-    private var lastOffWristProbeMs = 0L
+    private var lastAutoSleepProbeMs = 0L
+    private var lastPeriodicHrMs = 0L
     private val advertisingWatchdog = object : Runnable {
         override fun run() {
             if (connectedIphone == null && activeInstance != null) {
@@ -435,19 +437,35 @@ class BridgeForegroundService : Service() {
             val idleMs = now - BridgeRepository.lastStepActivityMs
             val requiredIdleMs = if (isNight) 20 * 60_000L else 30 * 60_000L
             val maxRestHr = if (isNight) 85 else 75
-            if (idleMs >= requiredIdleMs) {
-                val probeAllowed = BridgeRepository.lastStepActivityMs > lastOffWristProbeMs ||
-                    (now - lastOffWristProbeMs >= 20 * 60_000L)
-                if (probeAllowed) {
-                    samsungSensorManager.probeOnWristAndRest { onWrist, hrBpm ->
-                        if (!onWrist) {
-                            lastOffWristProbeMs = System.currentTimeMillis()
-                            return@probeOnWristAndRest
-                        }
-                        if (hrBpm in 35..maxRestHr && !isWatchCharging() && !BridgeRepository.isWorkoutActive.value) {
-                            val backdatedStart = System.currentTimeMillis() - idleMs.coerceAtMost(30 * 60_000L)
-                            samsungSensorManager.startSleepTracking(auto = true, customStartMs = backdatedStart)
-                        }
+            if (idleMs >= requiredIdleMs && now - lastAutoSleepProbeMs >= 15 * 60_000L) {
+                lastAutoSleepProbeMs = now
+                samsungSensorManager.probeOnWristAndRest { onWrist, hrBpm ->
+                    if (!onWrist) return@probeOnWristAndRest
+                    val ts = System.currentTimeMillis()
+                    lastPeriodicHrMs = ts
+                    if (hrBpm > 0) {
+                        BridgeRepository.setLatestHeartRate(hrBpm)
+                        healthQueue.enqueue(HealthSampleEntity("gw7_hr_${ts / 60_000L}", "heart_rate", hrBpm.toDouble(), ts, ts))
+                        flushHealthQueueBatched()
+                    }
+                    if (hrBpm in 35..maxRestHr && !isWatchCharging() && !BridgeRepository.isWorkoutActive.value) {
+                        val backdatedStart = ts - idleMs.coerceAtMost(30 * 60_000L)
+                        samsungSensorManager.startSleepTracking(auto = true, customStartMs = backdatedStart)
+                    }
+                }
+            }
+        }
+        if (!samsungSensorManager.isSleepTracking.value && !samsungSensorManager.measureState.value.isMeasuring && !BridgeRepository.isWorkoutActive.value) {
+            val hrInterval = if (samsungSensorManager.ecoModeEnabled) 30 * 60_000L else 15 * 60_000L
+            if (now - lastPeriodicHrMs >= hrInterval) {
+                lastPeriodicHrMs = now
+                samsungSensorManager.probeOnWristAndRest { onWrist, hrBpm ->
+                    if (onWrist && hrBpm > 0) {
+                        val ts = System.currentTimeMillis()
+                        BridgeRepository.recordOnWrist(ts)
+                        BridgeRepository.setLatestHeartRate(hrBpm)
+                        healthQueue.enqueue(HealthSampleEntity("gw7_hr_${ts / 60_000L}", "heart_rate", hrBpm.toDouble(), ts, ts))
+                        flushHealthQueueBatched()
                     }
                 }
             }
