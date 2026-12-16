@@ -48,6 +48,12 @@ class HidCameraRemote(
 
     fun start(targetHost: BluetoothDevice?) {
         hostDevice = targetHost
+        if (hidDevice != null) {
+            targetHost?.let {
+                if (it.bondState == BluetoothDevice.BOND_BONDED) hidDevice?.connect(it)
+            }
+            return
+        }
         adapter.getProfileProxy(context, object : BluetoothProfile.ServiceListener {
             override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
                 val hid = proxy as? BluetoothHidDevice ?: return
@@ -62,7 +68,9 @@ class HidCameraRemote(
                 hid.registerApp(sdp, null, null, executor, object : BluetoothHidDevice.Callback() {
                     override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, registered: Boolean) {
                         if (registered) {
-                            (pluggedDevice ?: hostDevice)?.let { hid.connect(it) }
+                            (pluggedDevice ?: hostDevice)?.let {
+                                if (it.bondState == BluetoothDevice.BOND_BONDED) hid.connect(it)
+                            }
                         }
                     }
 

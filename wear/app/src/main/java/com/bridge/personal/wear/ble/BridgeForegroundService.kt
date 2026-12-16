@@ -309,6 +309,7 @@ class BridgeForegroundService : Service() {
     }
 
     fun triggerCameraShutter(): Boolean {
+        hidRemote?.start(connectedIphone)
         return hidRemote?.triggerShutter() ?: false
     }
 
@@ -580,7 +581,6 @@ class BridgeForegroundService : Service() {
                 BridgeRepository.setConnectionState(ConnectionState.CONNECTED, device.name ?: "iPhone")
                 updateServiceNotification("Connected: ${device.name ?: "iPhone"}")
                 connectToIphoneAncs(device)
-                hidRemote?.start(device)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 connectedIphone = null
                 l2capServer?.closeActiveClient()
@@ -649,9 +649,6 @@ class BridgeForegroundService : Service() {
     }
 
     private fun connectToIphoneAncs(device: BluetoothDevice) {
-        if (device.bondState != BluetoothDevice.BOND_BONDED) {
-            device.createBond()
-        }
         clientGatt?.close()
         clientGatt = device.connectGatt(this, false, gattClientCallback, BluetoothDevice.TRANSPORT_LE)
     }
