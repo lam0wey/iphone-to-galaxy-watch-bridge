@@ -74,6 +74,36 @@ struct ExtendedHealthMetrics {
     var recentWorkouts: [IncomingWorkoutRecord] = []
 }
 
+struct DailyMetricPoint: Identifiable {
+    let id: Date
+    let date: Date
+    let label: String
+    let value: Double
+}
+
+struct SleepDayStat: Identifiable {
+    let id: Date
+    let date: Date
+    let label: String
+    let minutes: Int
+    let qualityScore: Int
+    let avgHr: Int
+    let avgHrv: Int
+}
+
+struct HealthAnalyticsSnapshot {
+    var sleepDays: [SleepDayStat] = []
+    var avgSleepMinutes: Int = 0
+    var avgSleepQuality: Int = 0
+    var stepsDays: [DailyMetricPoint] = []
+    var avgSteps: Int = 0
+    var hrPoints: [DailyMetricPoint] = []
+    var hrvDays: [DailyMetricPoint] = []
+    var spo2Days: [DailyMetricPoint] = []
+    var tempDays: [DailyMetricPoint] = []
+    var recentSamples: [IncomingHealthSample] = []
+}
+
 /// Manages health metrics with a built-in local persistent store (works on free Apple IDs
 /// without HealthKit entitlement) and optional Apple Health (HealthKit) sync when authorized.
 final class HealthKitManager: ObservableObject {
@@ -91,6 +121,11 @@ final class HealthKitManager: ObservableObject {
     @Published private(set) var latestBia: BiaRecord?
     @Published private(set) var latestPpgResp: PpgRespRecord?
     @Published private(set) var latestSweatLoss: SweatLossRecord?
+    @Published private(set) var ecgHistory: [EcgRecord] = []
+    @Published private(set) var biaHistory: [BiaRecord] = []
+    @Published private(set) var ppgHistory: [PpgRespRecord] = []
+    @Published private(set) var sweatHistory: [SweatLossRecord] = []
+    @Published private(set) var analytics = HealthAnalyticsSnapshot()
     @Published private(set) var pendingBufferCount = 0
 
     private let store = HKHealthStore()
@@ -114,6 +149,10 @@ final class HealthKitManager: ObservableObject {
     private var localBia: BiaRecord?
     private var localPpgResp: PpgRespRecord?
     private var localSweatLoss: SweatLossRecord?
+    private var localEcgHistory: [EcgRecord] = []
+    private var localBiaHistory: [BiaRecord] = []
+    private var localPpgHistory: [PpgRespRecord] = []
+    private var localSweatHistory: [SweatLossRecord] = []
 
     private var appSupportDir: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -198,9 +237,11 @@ final class HealthKitManager: ObservableObject {
             self.pruneAndSaveLocalStoreLocked()
             let local = self.computeLocalSummaryLocked()
             let ext = self.computeExtendedMetricsLocked()
+            let snap = self.computeAnalyticsLocked()
             DispatchQueue.main.async {
                 self.todaySummary = local
                 self.extended = ext
+                self.analytics = snap
             }
         }
 
@@ -238,9 +279,11 @@ final class HealthKitManager: ObservableObject {
             self.pruneAndSaveLocalStoreLocked()
             let local = self.computeLocalSummaryLocked()
             let ext = self.computeExtendedMetricsLocked()
+            let snap = self.computeAnalyticsLocked()
             DispatchQueue.main.async {
                 self.todaySummary = local
                 self.extended = ext
+                self.analytics = snap
             }
         }
 
@@ -310,7 +353,14 @@ final class HealthKitManager: ObservableObject {
     func ingestEcg(_ record: EcgRecord) {
         bufferQueue.async {
             self.localEcg = record
-            DispatchQueue.main.async { self.latestEcg = record }
+            self.localEcgHistory.removeAll { $0.timestampMs == record.timestampMs }
+            self.localEcgHistory.insert(record, at: 0)
+            if self.localEcgHistory.count > 30 { self.localEcgHistory.removeLast() }
+            let hist = self.localEcgHistory
+            DispatchQueue.main.async {
+                self.latestEcg = record
+                self.ecgHistory = hist
+            }
             self.pruneAndSaveLocalStoreLocked()
         }
     }
@@ -318,7 +368,14 @@ final class HealthKitManager: ObservableObject {
     func ingestBia(_ record: BiaRecord) {
         bufferQueue.async {
             self.localBia = record
-            DispatchQueue.main.async { self.latestBia = record }
+            self.localBiaHistory.removeAll { $0.timestampMs == record.timestampMs }
+            self.localBiaHistory.insert(record, at: 0)
+            if self.localBiaHistory.count > 30 { self.localBiaHistory.removeLast() }
+            let hist = self.localBiaHistory
+            DispatchQueue.main.async {
+                self.latestBia = record
+                self.biaHistory = hist
+            }
             self.pruneAndSaveLocalStoreLocked()
         }
     }
@@ -326,7 +383,14 @@ final class HealthKitManager: ObservableObject {
     func ingestPpgResp(_ record: PpgRespRecord) {
         bufferQueue.async {
             self.localPpgResp = record
-            DispatchQueue.main.async { self.latestPpgResp = record }
+            self.localPpgHistory.removeAll { $0.timestampMs == record.timestampMs }
+            self.localPpgHistory.insert(record, at: 0)
+            if self.localPpgHistory.count > 30 { self.localPpgHistory.removeLast() }
+            let hist = self.localPpgHistory
+            DispatchQueue.main.async {
+                self.latestPpgResp = record
+                self.ppgHistory = hist
+            }
             self.pruneAndSaveLocalStoreLocked()
         }
     }
@@ -334,19 +398,27 @@ final class HealthKitManager: ObservableObject {
     func ingestSweatLoss(_ record: SweatLossRecord) {
         bufferQueue.async {
             self.localSweatLoss = record
-            DispatchQueue.main.async { self.latestSweatLoss = record }
+            self.localSweatHistory.removeAll { $0.timestampMs == record.timestampMs }
+            self.localSweatHistory.insert(record, at: 0)
+            if self.localSweatHistory.count > 30 { self.localSweatHistory.removeLast() }
+            let hist = self.localSweatHistory
+            DispatchQueue.main.async {
+                self.latestSweatLoss = record
+                self.sweatHistory = hist
+            }
             self.pruneAndSaveLocalStoreLocked()
         }
     }
 
     func refreshTodaySummary(completion: ((DailyHealthSummary) -> Void)?) {
-        let (local, ext) = bufferQueue.sync {
-            (computeLocalSummaryLocked(), computeExtendedMetricsLocked())
+        let (local, ext, snap) = bufferQueue.sync {
+            (computeLocalSummaryLocked(), computeExtendedMetricsLocked(), computeAnalyticsLocked())
         }
         guard isAuthorized else {
             DispatchQueue.main.async {
                 self.todaySummary = local
                 self.extended = ext
+                self.analytics = snap
                 completion?(local)
             }
             return
@@ -521,6 +593,10 @@ final class HealthKitManager: ObservableObject {
         var latestBia: BiaRecord?
         var latestPpgResp: PpgRespRecord?
         var latestSweatLoss: SweatLossRecord?
+        var ecgHistory: [EcgRecord]?
+        var biaHistory: [BiaRecord]?
+        var ppgHistory: [PpgRespRecord]?
+        var sweatHistory: [SweatLossRecord]?
     }
 
     private func savePendingBufferLocked() {
@@ -567,7 +643,7 @@ final class HealthKitManager: ObservableObject {
     }
 
     private func pruneAndSaveLocalStoreLocked() {
-        let cutoffMs = Int64(Date().addingTimeInterval(-7 * 86400).timeIntervalSince1970 * 1000)
+        let cutoffMs = Int64(Date().addingTimeInterval(-30 * 86400).timeIntervalSince1970 * 1000)
         localSamples = localSamples.filter { $0.value.startMs >= cutoffMs }
         localWorkouts = localWorkouts.filter { $0.value.startMs >= cutoffMs }
         let payload = BufferPayload(
@@ -576,7 +652,11 @@ final class HealthKitManager: ObservableObject {
             latestEcg: localEcg,
             latestBia: localBia,
             latestPpgResp: localPpgResp,
-            latestSweatLoss: localSweatLoss
+            latestSweatLoss: localSweatLoss,
+            ecgHistory: localEcgHistory,
+            biaHistory: localBiaHistory,
+            ppgHistory: localPpgHistory,
+            sweatHistory: localSweatHistory
         )
         if let data = try? JSONEncoder().encode(payload) {
             try? data.write(to: localStoreURL, options: .completeFileProtectionUntilFirstUserAuthentication)
@@ -593,15 +673,29 @@ final class HealthKitManager: ObservableObject {
             localBia = payload.latestBia
             localPpgResp = payload.latestPpgResp
             localSweatLoss = payload.latestSweatLoss
+            localEcgHistory = payload.ecgHistory ?? (payload.latestEcg.map { [$0] } ?? [])
+            localBiaHistory = payload.biaHistory ?? (payload.latestBia.map { [$0] } ?? [])
+            localPpgHistory = payload.ppgHistory ?? (payload.latestPpgResp.map { [$0] } ?? [])
+            localSweatHistory = payload.sweatHistory ?? (payload.latestSweatLoss.map { [$0] } ?? [])
             let ecg = payload.latestEcg
             let bia = payload.latestBia
             let ppg = payload.latestPpgResp
             let sweat = payload.latestSweatLoss
+            let ecgH = localEcgHistory
+            let biaH = localBiaHistory
+            let ppgH = localPpgHistory
+            let sweatH = localSweatHistory
+            let snap = computeAnalyticsLocked()
             DispatchQueue.main.async {
                 self.latestEcg = ecg
                 self.latestBia = bia
                 self.latestPpgResp = ppg
                 self.latestSweatLoss = sweat
+                self.ecgHistory = ecgH
+                self.biaHistory = biaH
+                self.ppgHistory = ppgH
+                self.sweatHistory = sweatH
+                self.analytics = snap
             }
         }
     }
@@ -684,5 +778,118 @@ final class HealthKitManager: ObservableObject {
             .prefix(10)
             .map { $0 }
         return ext
+    }
+
+    private func computeAnalyticsLocked() -> HealthAnalyticsSnapshot {
+        let cal = Calendar.current
+        let todayStart = cal.startOfDay(for: Date())
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "ru_RU")
+        df.dateFormat = "EE"
+
+        var snap = HealthAnalyticsSnapshot()
+        let allSamples = Array(localSamples.values)
+
+        for offset in -6...0 {
+            guard let dayDate = cal.date(byAdding: .day, value: offset, to: todayStart),
+                  let nextDay = cal.date(byAdding: .day, value: 1, to: dayDate) else { continue }
+            let dayStartMs = Int64(dayDate.timeIntervalSince1970 * 1000)
+            let dayEndMs = Int64(nextDay.timeIntervalSince1970 * 1000)
+            let label = df.string(from: dayDate).capitalized
+
+            // Sleep intervals ending on this day
+            let rawSleep = allSamples
+                .filter { $0.metric == "sleep" && $0.endMs >= dayStartMs && $0.endMs < dayEndMs && $0.endMs > $0.startMs }
+                .map { ($0.startMs, $0.endMs) }
+                .sorted { $0.0 < $1.0 }
+            var mergedSleep: [(Int64, Int64)] = []
+            for iv in rawSleep {
+                if let last = mergedSleep.last, iv.0 <= last.1 {
+                    mergedSleep[mergedSleep.count - 1].1 = max(last.1, iv.1)
+                } else {
+                    mergedSleep.append(iv)
+                }
+            }
+            let sleepMins = Int(mergedSleep.reduce(Int64(0)) { $0 + max($1.1 - $1.0, 0) } / 60_000)
+
+            var sleepHrs: [Double] = []
+            var sleepHrvs: [Double] = []
+            if !mergedSleep.isEmpty {
+                for s in allSamples where s.metric == "heart_rate" || s.metric == "hrv" {
+                    let inSleep = mergedSleep.contains { s.startMs >= $0.0 && s.startMs <= $0.1 }
+                    if inSleep {
+                        if s.metric == "heart_rate" && s.value > 0 { sleepHrs.append(s.value) }
+                        if s.metric == "hrv" && s.value > 0 { sleepHrvs.append(s.value) }
+                    }
+                }
+            }
+            let avgSleepHr = sleepHrs.isEmpty ? 0 : Int(sleepHrs.reduce(0, +) / Double(sleepHrs.count))
+            let avgSleepHrv = sleepHrvs.isEmpty ? 0 : Int(sleepHrvs.reduce(0, +) / Double(sleepHrvs.count))
+
+            var quality = 0
+            if sleepMins > 0 {
+                let durScore = min(Double(sleepMins) / 480.0, 1.0) * 60.0
+                let hrvScore: Double = avgSleepHrv > 0
+                    ? min(max(Double(avgSleepHrv - 20) / 60.0, 0.0), 1.0) * 15.0 + 10.0
+                    : 18.0
+                let hrScore: Double = avgSleepHr == 0 ? 12.0 : (avgSleepHr <= 65 ? 15.0 : (avgSleepHr <= 75 ? 12.0 : 8.0))
+                quality = min(Int(durScore + hrvScore + hrScore), 100)
+            }
+            snap.sleepDays.append(SleepDayStat(
+                id: dayDate,
+                date: dayDate,
+                label: label,
+                minutes: sleepMins,
+                qualityScore: quality,
+                avgHr: avgSleepHr,
+                avgHrv: avgSleepHrv
+            ))
+
+            let daySamples = allSamples.filter { $0.startMs >= dayStartMs && $0.startMs < dayEndMs }
+            let steps = daySamples.filter { $0.metric == "steps" }.reduce(0.0) { $0 + $1.value }
+            snap.stepsDays.append(DailyMetricPoint(id: dayDate, date: dayDate, label: label, value: steps))
+
+            let hrvs = daySamples.filter { $0.metric == "hrv" && $0.value > 0 }.map(\.value)
+            if !hrvs.isEmpty {
+                snap.hrvDays.append(DailyMetricPoint(id: dayDate, date: dayDate, label: label, value: hrvs.reduce(0, +) / Double(hrvs.count)))
+            }
+            let spo2s = daySamples.filter { $0.metric == "spo2" && $0.value > 0 }.map(\.value)
+            if !spo2s.isEmpty {
+                snap.spo2Days.append(DailyMetricPoint(id: dayDate, date: dayDate, label: label, value: spo2s.reduce(0, +) / Double(spo2s.count)))
+            }
+            let temps = daySamples.filter { $0.metric == "skin_temp" && $0.value > 20 }.map(\.value)
+            if !temps.isEmpty {
+                snap.tempDays.append(DailyMetricPoint(id: dayDate, date: dayDate, label: label, value: temps.reduce(0, +) / Double(temps.count)))
+            }
+        }
+
+        let validSleep = snap.sleepDays.filter { $0.minutes > 0 }
+        if !validSleep.isEmpty {
+            snap.avgSleepMinutes = validSleep.reduce(0) { $0 + $1.minutes } / validSleep.count
+            snap.avgSleepQuality = validSleep.reduce(0) { $0 + $1.qualityScore } / validSleep.count
+        }
+        let validSteps = snap.stepsDays.filter { $0.value > 0 }
+        if !validSteps.isEmpty {
+            snap.avgSteps = Int(validSteps.reduce(0.0) { $0 + $1.value } / Double(validSteps.count))
+        }
+
+        let cutoff48h = Int64(Date().addingTimeInterval(-48 * 3600).timeIntervalSince1970 * 1000)
+        snap.hrPoints = allSamples
+            .filter { $0.metric == "heart_rate" && $0.value > 0 && $0.startMs >= cutoff48h }
+            .sorted { $0.startMs < $1.startMs }
+            .suffix(60)
+            .map { s in
+                let d = Date(timeIntervalSince1970: Double(s.startMs) / 1000.0)
+                return DailyMetricPoint(id: d, date: d, label: "", value: s.value)
+            }
+
+        let discreteMetrics: Set<String> = ["heart_rate", "spo2", "hrv", "skin_temp", "ambient_temp", "eda", "sleep"]
+        snap.recentSamples = allSamples
+            .filter { discreteMetrics.contains($0.metric) }
+            .sorted { $0.startMs > $1.startMs }
+            .prefix(80)
+            .map { $0 }
+
+        return snap
     }
 }

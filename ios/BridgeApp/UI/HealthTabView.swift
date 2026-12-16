@@ -16,6 +16,7 @@ struct HealthTabView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     activityRingsCard
+                    historyEntryCard
                     allMetricsGridCard
                     remoteBioActiveCard
                     ecgCard
@@ -31,6 +32,44 @@ struct HealthTabView: View {
             .scrollContentBackground(.hidden)
             .navigationTitle("Здоровье")
         }
+    }
+
+    private var historyEntryCard: some View {
+        let snap = bridge.healthKit.analytics
+        let subtitle = snap.avgSleepMinutes > 0
+            ? "Ср. сон: \(snap.avgSleepMinutes / 60)ч \(snap.avgSleepMinutes % 60)м • Качество: \(snap.avgSleepQuality)%"
+            : "Графики сна, пульса, HRV и архив замеров"
+
+        return NavigationLink {
+            HealthHistoryView(healthKit: bridge.healthKit)
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "chart.xyaxis.line")
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(.indigo)
+                    .frame(width: 40, height: 40)
+                    .background(Color.indigo.opacity(0.16), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("История и графики")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(16)
+            .liquidGlass(cornerRadius: 22)
+        }
+        .buttonStyle(.plain)
     }
 
     private var activityRingsCard: some View {
