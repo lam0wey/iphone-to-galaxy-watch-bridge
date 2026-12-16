@@ -48,6 +48,7 @@ fun HealthScreen(onBack: () -> Unit) {
     val workoutType by BridgeRepository.activeWorkoutType.collectAsState()
     val sensorMgr = BridgeForegroundService.activeInstance?.samsungSensorManager
     val measureState by (sensorMgr?.measureState?.collectAsState() ?: remember { androidx.compose.runtime.mutableStateOf(com.bridge.personal.wear.health.SensorMeasureState()) })
+    val isSleepTracking by (sensorMgr?.isSleepTracking?.collectAsState() ?: remember { androidx.compose.runtime.mutableStateOf(false) })
 
     val stepProgress = (summary.totalSteps / 10_000f).coerceIn(0f, 1f)
 
@@ -240,6 +241,36 @@ fun HealthScreen(onBack: () -> Unit) {
                             colors = ButtonDefaults.secondaryButtonColors(backgroundColor = WatchColors.SurfaceCard),
                             modifier = Modifier.weight(1f).height(36.dp)
                         ) { Text("HRV", style = MaterialTheme.typography.caption2) }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = { sensorMgr?.measurePpgAndResp() },
+                            colors = ButtonDefaults.secondaryButtonColors(backgroundColor = WatchColors.SurfaceCard),
+                            modifier = Modifier.weight(1f).height(36.dp)
+                        ) { Text("Дых", style = MaterialTheme.typography.caption2) }
+                        Button(
+                            onClick = { sensorMgr?.measureSweatLoss() },
+                            colors = ButtonDefaults.secondaryButtonColors(backgroundColor = WatchColors.SurfaceCard),
+                            modifier = Modifier.weight(1f).height(36.dp)
+                        ) { Text("Пот", style = MaterialTheme.typography.caption2) }
+                        Button(
+                            onClick = { sensorMgr?.measureEda() },
+                            colors = ButtonDefaults.secondaryButtonColors(backgroundColor = WatchColors.SurfaceCard),
+                            modifier = Modifier.weight(1f).height(36.dp)
+                        ) { Text("EDA", style = MaterialTheme.typography.caption2) }
+                    }
+                    Button(
+                        onClick = { sensorMgr?.toggleSleepTracking() },
+                        colors = ButtonDefaults.primaryButtonColors(
+                            backgroundColor = if (isSleepTracking) WatchColors.AccentAmber else WatchColors.SurfaceCard
+                        ),
+                        modifier = Modifier.fillMaxWidth().height(36.dp)
+                    ) {
+                        Text(
+                            text = if (isSleepTracking) "Стоп сон (идёт запись)" else "Ночной сон",
+                            style = MaterialTheme.typography.caption2,
+                            color = if (isSleepTracking) Color.Black else Color.White
+                        )
                     }
                 }
             }

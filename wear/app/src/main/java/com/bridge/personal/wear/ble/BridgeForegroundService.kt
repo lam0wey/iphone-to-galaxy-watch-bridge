@@ -200,7 +200,9 @@ class BridgeForegroundService : Service() {
             queueStore = healthQueue,
             onSamplesQueued = { flushHealthQueue() },
             onEcgCompleted = { ecgBytes -> sendL2capPacket(PacketType.ECG_RECORD, ecgBytes) },
-            onBiaCompleted = { biaBytes -> sendL2capPacket(PacketType.BIA_RECORD, biaBytes) }
+            onBiaCompleted = { biaBytes -> sendL2capPacket(PacketType.BIA_RECORD, biaBytes) },
+            onPpgRespCompleted = { ppgBytes -> sendL2capPacket(PacketType.PPG_RESP_RECORD, ppgBytes) },
+            onSweatLossCompleted = { sweatBytes -> sendL2capPacket(PacketType.SWEAT_LOSS_RECORD, sweatBytes) }
         )
 
         ancsClient = AncsClient(
@@ -479,6 +481,9 @@ class BridgeForegroundService : Service() {
             PacketType.DEVICE_CONTROL -> {
                 val statusBytes = DeviceControlHandler.handleCommand(this, frame.payload)
                 sendL2capPacket(PacketType.DEVICE_STATUS, statusBytes)
+            }
+            PacketType.USER_PROFILE -> {
+                samsungSensorManager.updateUserProfile(frame.payload)
             }
         }
     }

@@ -80,6 +80,10 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     private let allowedIdsDefaultsKey = "bridge_allowed_ids_v1"
     private let discoveredIdsDefaultsKey = "bridge_discovered_ids_v1"
     private let watchTimeoutDefaultsKey = "bridge_watch_timeout_ms"
+    private let profileHeightKey = "bridge_profile_height_cm"
+    private let profileWeightKey = "bridge_profile_weight_kg"
+    private let profileAgeKey = "bridge_profile_age"
+    private let profileGenderKey = "bridge_profile_gender"
 
     override init() {
         super.init()
@@ -314,6 +318,35 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
             self.sendFrame(type: .healthSummary, payload: data)
             self.lastSyncDate = Date()
             self.log("Sent daily summary to Watch: \(summary.totalSteps) steps")
+        }
+    }
+
+    func sendUserProfile(heightCm: Int, weightKg: Int, age: Int, gender: Int) {
+        UserDefaults.standard.set(heightCm, forKey: profileHeightKey)
+        UserDefaults.standard.set(weightKg, forKey: profileWeightKey)
+        UserDefaults.standard.set(age, forKey: profileAgeKey)
+        UserDefaults.standard.set(gender, forKey: profileGenderKey)
+        sendJsonFrame(type: .userProfile, dict: [
+            "heightCm": Double(heightCm),
+            "weightKg": Double(weightKg),
+            "age": age,
+            "gender": gender
+        ])
+        log("Synced body profile: \(heightCm)cm, \(weightKg)kg")
+    }
+
+    private func syncSavedUserProfileToWatch() {
+        let h = UserDefaults.standard.integer(forKey: profileHeightKey)
+        let w = UserDefaults.standard.integer(forKey: profileWeightKey)
+        let a = UserDefaults.standard.integer(forKey: profileAgeKey)
+        let g = UserDefaults.standard.integer(forKey: profileGenderKey)
+        if h > 0 && w > 0 && a > 0 {
+            sendJsonFrame(type: .userProfile, dict: [
+                "heightCm": Double(h),
+                "weightKg": Double(w),
+                "age": a,
+                "gender": g
+            ])
         }
     }
 
@@ -587,6 +620,18 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
                 lastSyncDate = Date()
                 log("Received BIA body composition")
             }
+        case .ppgRespRecord:
+            if let ppg = try? JSONDecoder().decode(PpgRespRecord.self, from: frame.payload) {
+                healthKit.ingestPpgResp(ppg)
+                lastSyncDate = Date()
+                log("Received PPG/Resp (\(ppg.respiratoryRateBpm) br/min)")
+            }
+        case .sweatLossRecord:
+            if let sweat = try? JSONDecoder().decode(SweatLossRecord.self, from: frame.payload) {
+                healthKit.ingestSweatLoss(sweat)
+                lastSyncDate = Date()
+                log("Received Sweat Loss (\(Int(sweat.sweatLossMl)) ml)")
+            }
         case .deviceStatus:
             if let obj = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any] {
                 watchFreeStorageMb = obj["freeStorageMb"] as? Int ?? -1
@@ -822,6 +867,7 @@ extension BluetoothBridgeManager: CBPeripheralDelegate {
         }
         requestWatchStatus()
         syncHealthSummaryToWatch()
+        syncSavedUserProfileToWatch()
     }
 }
 

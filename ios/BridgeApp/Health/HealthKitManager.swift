@@ -40,6 +40,24 @@ struct BiaRecord: Codable, Identifiable {
     let skeletalMuscleMass: Double
     let totalBodyWater: Double
     let basalMetabolicRate: Double
+    let bodyFatMass: Double?
+    let fatFreeMass: Double?
+    let skeletalMuscleRatio: Double?
+    let impedanceMagnitude: Double?
+}
+
+struct PpgRespRecord: Codable, Identifiable {
+    var id: Int64 { timestampMs }
+    let timestampMs: Int64
+    let respiratoryRateBpm: Int
+    let samples: [Double]
+}
+
+struct SweatLossRecord: Codable, Identifiable {
+    var id: Int64 { timestampMs }
+    let timestampMs: Int64
+    let sweatLossMl: Double
+    let exerciseType: String
 }
 
 struct ExtendedHealthMetrics {
@@ -49,6 +67,8 @@ struct ExtendedHealthMetrics {
     var latestSpO2: Int = 0
     var latestHrvMs: Int = 0
     var latestSkinTempC: Double = 0
+    var latestAmbientTempC: Double? = nil
+    var latestEdaMicroS: Double? = nil
     var sleepMinutes: Int = 0
     var floorsToday: Int = 0
     var recentWorkouts: [IncomingWorkoutRecord] = []
@@ -69,6 +89,8 @@ final class HealthKitManager: ObservableObject {
     @Published private(set) var extended = ExtendedHealthMetrics()
     @Published private(set) var latestEcg: EcgRecord?
     @Published private(set) var latestBia: BiaRecord?
+    @Published private(set) var latestPpgResp: PpgRespRecord?
+    @Published private(set) var latestSweatLoss: SweatLossRecord?
     @Published private(set) var pendingBufferCount = 0
 
     private let store = HKHealthStore()
@@ -88,6 +110,10 @@ final class HealthKitManager: ObservableObject {
     private var pendingWorkouts: [IncomingWorkoutRecord] = []
     private var localSamples: [String: IncomingHealthSample] = [:]
     private var localWorkouts: [String: IncomingWorkoutRecord] = [:]
+    private var localEcg: EcgRecord?
+    private var localBia: BiaRecord?
+    private var localPpgResp: PpgRespRecord?
+    private var localSweatLoss: SweatLossRecord?
 
     private var appSupportDir: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -283,6 +309,7 @@ final class HealthKitManager: ObservableObject {
 
     func ingestEcg(_ record: EcgRecord) {
         bufferQueue.async {
+            self.localEcg = record
             DispatchQueue.main.async { self.latestEcg = record }
             self.pruneAndSaveLocalStoreLocked()
         }
@@ -290,7 +317,24 @@ final class HealthKitManager: ObservableObject {
 
     func ingestBia(_ record: BiaRecord) {
         bufferQueue.async {
+            self.localBia = record
             DispatchQueue.main.async { self.latestBia = record }
+            self.pruneAndSaveLocalStoreLocked()
+        }
+    }
+
+    func ingestPpgResp(_ record: PpgRespRecord) {
+        bufferQueue.async {
+            self.localPpgResp = record
+            DispatchQueue.main.async { self.latestPpgResp = record }
+            self.pruneAndSaveLocalStoreLocked()
+        }
+    }
+
+    func ingestSweatLoss(_ record: SweatLossRecord) {
+        bufferQueue.async {
+            self.localSweatLoss = record
+            DispatchQueue.main.async { self.latestSweatLoss = record }
             self.pruneAndSaveLocalStoreLocked()
         }
     }
@@ -475,6 +519,8 @@ final class HealthKitManager: ObservableObject {
         let workouts: [IncomingWorkoutRecord]
         var latestEcg: EcgRecord?
         var latestBia: BiaRecord?
+        var latestPpgResp: PpgRespRecord?
+        var latestSweatLoss: SweatLossRecord?
     }
 
     private func savePendingBufferLocked() {
@@ -527,8 +573,10 @@ final class HealthKitManager: ObservableObject {
         let payload = BufferPayload(
             samples: Array(localSamples.values),
             workouts: Array(localWorkouts.values),
-            latestEcg: latestEcg,
-            latestBia: latestBia
+            latestEcg: localEcg,
+            latestBia: localBia,
+            latestPpgResp: localPpgResp,
+            latestSweatLoss: localSweatLoss
         )
         if let data = try? JSONEncoder().encode(payload) {
             try? data.write(to: localStoreURL, options: .completeFileProtectionUntilFirstUserAuthentication)
@@ -541,11 +589,19 @@ final class HealthKitManager: ObservableObject {
                   let payload = try? JSONDecoder().decode(BufferPayload.self, from: data) else { return }
             localSamples = Dictionary(uniqueKeysWithValues: payload.samples.map { ($0.syncId, $0) })
             localWorkouts = Dictionary(uniqueKeysWithValues: payload.workouts.map { ($0.syncId, $0) })
+            localEcg = payload.latestEcg
+            localBia = payload.latestBia
+            localPpgResp = payload.latestPpgResp
+            localSweatLoss = payload.latestSweatLoss
             let ecg = payload.latestEcg
             let bia = payload.latestBia
+            let ppg = payload.latestPpgResp
+            let sweat = payload.latestSweatLoss
             DispatchQueue.main.async {
                 self.latestEcg = ecg
                 self.latestBia = bia
+                self.latestPpgResp = ppg
+                self.latestSweatLoss = sweat
             }
         }
     }
@@ -558,6 +614,8 @@ final class HealthKitManager: ObservableObject {
         var latestSpo2Ts: Int64 = 0
         var latestHrvTs: Int64 = 0
         var latestTempTs: Int64 = 0
+        var latestAmbientTs: Int64 = 0
+        var latestEdaTs: Int64 = 0
 
         for s in localSamples.values where s.startMs >= startOfDayMs {
             switch s.metric {
@@ -584,6 +642,16 @@ final class HealthKitManager: ObservableObject {
                 if s.startMs >= latestTempTs {
                     latestTempTs = s.startMs
                     ext.latestSkinTempC = s.value
+                }
+            case "ambient_temp":
+                if s.startMs >= latestAmbientTs {
+                    latestAmbientTs = s.startMs
+                    ext.latestAmbientTempC = s.value
+                }
+            case "eda":
+                if s.startMs >= latestEdaTs {
+                    latestEdaTs = s.startMs
+                    ext.latestEdaMicroS = s.value
                 }
             case "floors":
                 ext.floorsToday += Int(s.value)

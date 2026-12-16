@@ -12,7 +12,9 @@ import com.samsung.android.service.health.tracking.HealthTracker
 import com.samsung.android.service.health.tracking.HealthTrackerException
 import com.samsung.android.service.health.tracking.HealthTrackingService
 import com.samsung.android.service.health.tracking.data.DataPoint
+import com.samsung.android.service.health.tracking.data.ExerciseType
 import com.samsung.android.service.health.tracking.data.HealthTrackerType
+import com.samsung.android.service.health.tracking.data.PpgType
 import com.samsung.android.service.health.tracking.data.TrackerUserProfile
 import com.samsung.android.service.health.tracking.data.ValueKey
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,6 +22,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.abs
 import kotlin.math.sqrt
 
 data class SensorMeasureState(
@@ -40,14 +43,20 @@ class SamsungSensorManager(
     private val queueStore: HealthQueueStore,
     private val onSamplesQueued: () -> Unit,
     private val onEcgCompleted: (ByteArray) -> Unit,
-    private val onBiaCompleted: (ByteArray) -> Unit
+    private val onBiaCompleted: (ByteArray) -> Unit,
+    private val onPpgRespCompleted: (ByteArray) -> Unit = {},
+    private val onSweatLossCompleted: (ByteArray) -> Unit = {}
 ) {
     companion object {
         private const val TAG = "SamsungSensorMgr"
+        private const val PROFILE_PREFS = "bridge_user_profile"
     }
 
     private val _measureState = MutableStateFlow(SensorMeasureState())
     val measureState: StateFlow<SensorMeasureState> = _measureState.asStateFlow()
+
+    private val _isSleepTracking = MutableStateFlow(false)
+    val isSleepTracking: StateFlow<Boolean> = _isSleepTracking.asStateFlow()
 
     private var trackingService: HealthTrackingService? = null
     private var activeTracker: HealthTracker? = null
@@ -55,6 +64,9 @@ class SamsungSensorManager(
     private var pendingAction: (() -> Unit)? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var countdownToken = 0
+    private var latestSweatMl: Float = 0f
+    private val sleepTrackers = mutableListOf<HealthTracker>()
+    private var sleepStartMs: Long = 0L
 
     private val connectionListener = object : ConnectionListener {
         override fun onConnectionSuccess() {
@@ -94,9 +106,42 @@ class SamsungSensorManager(
     fun stopActiveMeasurement() {
         countdownToken++
         mainHandler.removeCallbacksAndMessages(null)
+        if (_measureState.value.activeSensor == "Пот" && latestSweatMl > 0f) {
+            val json = JSONObject().apply {
+                put("timestampMs", System.currentTimeMillis())
+                put("sweatLossMl", latestSweatMl.toDouble())
+                put("exerciseType", "running")
+            }.toString().toByteArray(Charsets.UTF_8)
+            onSweatLossCompleted(json)
+            latestSweatMl = 0f
+        }
         runCatching { activeTracker?.unsetEventListener() }
         activeTracker = null
         _measureState.value = SensorMeasureState()
+    }
+
+    fun updateUserProfile(payload: ByteArray) {
+        runCatching {
+            val obj = JSONObject(String(payload, Charsets.UTF_8))
+            val prefs = context.getSharedPreferences(PROFILE_PREFS, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putFloat("heightCm", obj.optDouble("heightCm", 175.0).toFloat())
+                .putFloat("weightKg", obj.optDouble("weightKg", 75.0).toFloat())
+                .putInt("age", obj.optInt("age", 25))
+                .putInt("gender", obj.optInt("gender", 0))
+                .apply()
+            Log.i(TAG, "Updated user profile from iPhone")
+        }
+    }
+
+    private fun buildUserProfile(): TrackerUserProfile {
+        val prefs = context.getSharedPreferences(PROFILE_PREFS, Context.MODE_PRIVATE)
+        return TrackerUserProfile.Builder()
+            .setHeight(prefs.getFloat("heightCm", 175f))
+            .setWeight(prefs.getFloat("weightKg", 75f))
+            .setAge(prefs.getInt("age", 25))
+            .setGender(prefs.getInt("gender", 0))
+            .build()
     }
 
     private fun startWithCountdown(sensorName: String, hint: String, onReady: () -> Unit) {
@@ -127,6 +172,7 @@ class SamsungSensorManager(
 
     fun disconnect() {
         stopActiveMeasurement()
+        if (_isSleepTracking.value) stopSleepTracking()
         runCatching { trackingService?.disconnectService() }
         trackingService = null
         isServiceConnected = false
@@ -176,12 +222,22 @@ class SamsungSensorManager(
                 override fun onDataReceived(list: MutableList<DataPoint>) {
                     val dp = list.lastOrNull() ?: return
                     val temp = dp.getValue(ValueKey.SkinTemperatureSet.OBJECT_TEMPERATURE)
+                    val ambient = dp.getValue(ValueKey.SkinTemperatureSet.AMBIENT_TEMPERATURE)
                     if (temp > 20f) {
                         val ts = System.currentTimeMillis()
                         queueStore.enqueue(HealthSampleEntity("gw7_skin_temp_$ts", "skin_temp", temp.toDouble(), ts, ts))
+                        val hasAmbient = ambient in -20f..60f
+                        if (hasAmbient) {
+                            queueStore.enqueue(HealthSampleEntity("gw7_ambient_temp_$ts", "ambient_temp", ambient.toDouble(), ts, ts))
+                        }
                         onSamplesQueued()
                         stopActiveMeasurement()
-                        _measureState.value = SensorMeasureState(false, "Температура", String.format("%.1f°C", temp), progressPercent = 100)
+                        val text = if (hasAmbient) {
+                            String.format("Кожа %.1f°C • Среда %.1f°C", temp, ambient)
+                        } else {
+                            String.format("Кожа %.1f°C", temp)
+                        }
+                        _measureState.value = SensorMeasureState(false, "Температура", text, progressPercent = 100)
                     }
                 }
                 override fun onFlushCompleted() = Unit
@@ -296,16 +352,11 @@ class SamsungSensorManager(
         return result
     }
 
-    fun measureBia(heightCm: Float = 175f, weightKg: Float = 75f, age: Int = 25, gender: Int = 0) {
+    fun measureBia() {
         val hint = "2 пальца на обе кнопки, локти в стороны"
         startWithCountdown("Состав тела", hint) {
             ensureConnected {
-                val profile = TrackerUserProfile.Builder()
-                    .setHeight(heightCm)
-                    .setWeight(weightKg)
-                    .setAge(age)
-                    .setGender(gender)
-                    .build()
+                val profile = buildUserProfile()
                 val tracker = trackingService?.getHealthTracker(HealthTrackerType.BIA_ON_DEMAND, profile) ?: return@ensureConnected
                 activeTracker = tracker
                 _measureState.value = SensorMeasureState(true, "Состав тела", "Замер BIA (0%)", hint, 0, 0)
@@ -325,9 +376,13 @@ class SamsungSensorManager(
                         val json = JSONObject().apply {
                             put("timestampMs", System.currentTimeMillis())
                             put("bodyFatRatio", bodyFat)
+                            put("bodyFatMass", dp.getValue(ValueKey.BiaSet.BODY_FAT_MASS).toDouble())
                             put("skeletalMuscleMass", dp.getValue(ValueKey.BiaSet.SKELETAL_MUSCLE_MASS).toDouble())
+                            put("skeletalMuscleRatio", dp.getValue(ValueKey.BiaSet.SKELETAL_MUSCLE_RATIO).toDouble())
                             put("totalBodyWater", dp.getValue(ValueKey.BiaSet.TOTAL_BODY_WATER).toDouble())
+                            put("fatFreeMass", dp.getValue(ValueKey.BiaSet.FAT_FREE_MASS).toDouble())
                             put("basalMetabolicRate", dp.getValue(ValueKey.BiaSet.BASAL_METABOLIC_RATE).toDouble())
+                            put("impedanceMagnitude", dp.getValue(ValueKey.BiaSet.BODY_IMPEDANCE_MAGNITUDE).toDouble())
                         }.toString().toByteArray(Charsets.UTF_8)
                         onBiaCompleted(json)
                         stopActiveMeasurement()
@@ -395,5 +450,294 @@ class SamsungSensorManager(
             })
         }
         }
+    }
+
+    fun measurePpgAndResp() {
+        val hint = "Сидите спокойно и дышите ровно (20с)"
+        startWithCountdown("PPG / Дыхание", hint) {
+            ensureConnected {
+                val supported = trackingService?.trackingCapability?.supportHealthTrackerTypes ?: emptyList()
+                if (!supported.contains(HealthTrackerType.PPG_CONTINUOUS)) {
+                    _measureState.value = SensorMeasureState(false, "PPG / Дыхание", "PPG не поддерживается")
+                    return@ensureConnected
+                }
+                val tracker = trackingService?.getHealthTracker(HealthTrackerType.PPG_CONTINUOUS, setOf(PpgType.GREEN)) ?: return@ensureConnected
+                activeTracker = tracker
+                val rawPpg = mutableListOf<Double>()
+                val startMs = System.currentTimeMillis()
+                _measureState.value = SensorMeasureState(true, "PPG / Дыхание", "Запись PPG (0%)", hint, 0, 0)
+
+                tracker.setEventListener(object : HealthTracker.TrackerEventListener {
+                    override fun onDataReceived(list: MutableList<DataPoint>) {
+                        for (dp in list) {
+                            val green = dp.getValue(ValueKey.PpgSet.PPG_GREEN)
+                            if (green != 0) rawPpg.add(green.toDouble())
+                        }
+                        val elapsed = System.currentTimeMillis() - startMs
+                        val pct = ((elapsed * 100) / 20_000L).toInt().coerceIn(0, 100)
+                        _measureState.value = SensorMeasureState(true, "PPG / Дыхание", "Запись PPG ($pct%)", hint, 0, pct)
+
+                        if (elapsed >= 20_000L) {
+                            if (rawPpg.size >= 40) {
+                                val respRate = estimateRespiratoryRate(rawPpg, 20.0)
+                                val wave = preparePpgWaveform(rawPpg)
+                                val arr = JSONArray()
+                                wave.forEach { arr.put(it) }
+                                val json = JSONObject().apply {
+                                    put("timestampMs", System.currentTimeMillis())
+                                    put("respiratoryRateBpm", respRate)
+                                    put("samples", arr)
+                                }.toString().toByteArray(Charsets.UTF_8)
+                                onPpgRespCompleted(json)
+                                stopActiveMeasurement()
+                                _measureState.value = SensorMeasureState(false, "PPG / Дыхание", "Дыхание: $respRate вд/мин", progressPercent = 100)
+                            } else {
+                                stopActiveMeasurement()
+                                _measureState.value = SensorMeasureState(false, "PPG / Дыхание", "Мало данных — повторите")
+                            }
+                        }
+                    }
+                    override fun onFlushCompleted() = Unit
+                    override fun onError(error: HealthTracker.TrackerError) {
+                        stopActiveMeasurement()
+                        _measureState.value = SensorMeasureState(false, "PPG / Дыхание", "Ошибка PPG: ${error.name}")
+                    }
+                })
+            }
+        }
+    }
+
+    private fun estimateRespiratoryRate(raw: List<Double>, durationSec: Double): Int {
+        val bins = 40 // ~0.5s per bin
+        if (raw.size < bins) return 15
+        val binSize = raw.size / bins
+        val env = DoubleArray(bins)
+        for (b in 0 until bins) {
+            val start = b * binSize
+            val end = ((b + 1) * binSize).coerceAtMost(raw.size)
+            var minV = Double.MAX_VALUE
+            var maxV = -Double.MAX_VALUE
+            for (i in start until end) {
+                if (raw[i] < minV) minV = raw[i]
+                if (raw[i] > maxV) maxV = raw[i]
+            }
+            env[b] = maxV - minV
+        }
+        val smooth = DoubleArray(bins)
+        for (i in 0 until bins) {
+            val lo = (i - 1).coerceAtLeast(0)
+            val hi = (i + 1).coerceAtMost(bins - 1)
+            var sum = 0.0
+            for (j in lo..hi) sum += env[j]
+            smooth[i] = sum / (hi - lo + 1)
+        }
+        var peaks = 0
+        var lastPeak = -10
+        for (i in 1 until bins - 1) {
+            if (smooth[i] > smooth[i - 1] && smooth[i] >= smooth[i + 1] && (i - lastPeak) >= 4) {
+                peaks++
+                lastPeak = i
+            }
+        }
+        return ((peaks * 60.0) / durationSec).toInt().coerceIn(8, 30)
+    }
+
+    private fun preparePpgWaveform(raw: List<Double>): List<Double> {
+        val trimStart = (raw.size * 0.1).toInt().coerceAtMost(raw.size / 4)
+        val trimmed = raw.subList(trimStart, raw.size)
+        if (trimmed.size <= 20) return trimmed
+        val window = 25
+        val half = window / 2
+        val detrended = DoubleArray(trimmed.size)
+        for (i in trimmed.indices) {
+            val lo = (i - half).coerceAtLeast(0)
+            val hi = (i + half).coerceAtMost(trimmed.lastIndex)
+            var sum = 0.0
+            for (j in lo..hi) sum += trimmed[j]
+            detrended[i] = trimmed[i] - (sum / (hi - lo + 1))
+        }
+        val target = 120
+        if (detrended.size <= target) return detrended.toList()
+        val step = detrended.size.toDouble() / target
+        return List(target) { k -> detrended[(k * step).toInt().coerceAtMost(detrended.lastIndex)] }
+    }
+
+    fun measureSweatLoss() {
+        val hint = "Идёт оценка потери пота (нажмите Стоп)"
+        ensureConnected {
+            val supported = trackingService?.trackingCapability?.supportHealthTrackerTypes ?: emptyList()
+            if (!supported.contains(HealthTrackerType.SWEAT_LOSS)) {
+                _measureState.value = SensorMeasureState(false, "Пот", "Пот (Sweat Loss) не поддерживается")
+                return@ensureConnected
+            }
+            stopActiveMeasurement()
+            latestSweatMl = 0f
+            val tracker = trackingService?.getHealthTracker(
+                HealthTrackerType.SWEAT_LOSS,
+                buildUserProfile(),
+                ExerciseType.RUNNING
+            ) ?: return@ensureConnected
+            activeTracker = tracker
+            _measureState.value = SensorMeasureState(true, "Пот", "Пот: 0 мл (нажмите Стоп)", hint, 0, 50)
+
+            tracker.setEventListener(object : HealthTracker.TrackerEventListener {
+                override fun onDataReceived(list: MutableList<DataPoint>) {
+                    val dp = list.lastOrNull() ?: return
+                    val ml = dp.getValue(ValueKey.SweatLossSet.SWEAT_LOSS)
+                    if (ml >= 0f) {
+                        latestSweatMl = ml
+                        _measureState.value = SensorMeasureState(true, "Пот", "Пот: ${ml.toInt()} мл (нажмите Стоп)", hint, 0, 50)
+                    }
+                }
+                override fun onFlushCompleted() = Unit
+                override fun onError(error: HealthTracker.TrackerError) {
+                    stopActiveMeasurement()
+                    _measureState.value = SensorMeasureState(false, "Пот", "Ошибка Sweat: ${error.name}")
+                }
+            })
+        }
+    }
+
+    fun measureEda() {
+        val hint = "Не двигайтесь 15 секунд"
+        ensureConnected {
+            val supported = trackingService?.trackingCapability?.supportHealthTrackerTypes ?: emptyList()
+            if (!supported.contains(HealthTrackerType.EDA_CONTINUOUS)) {
+                _measureState.value = SensorMeasureState(false, "EDA", "EDA не поддерживается на этих часах")
+                return@ensureConnected
+            }
+            startWithCountdown("EDA", hint) {
+                val tracker = trackingService?.getHealthTracker(HealthTrackerType.EDA_CONTINUOUS) ?: return@startWithCountdown
+                activeTracker = tracker
+                val values = mutableListOf<Double>()
+                val startMs = System.currentTimeMillis()
+                _measureState.value = SensorMeasureState(true, "EDA", "Замер EDA (0%)", hint, 0, 0)
+
+                tracker.setEventListener(object : HealthTracker.TrackerEventListener {
+                    override fun onDataReceived(list: MutableList<DataPoint>) {
+                        for (dp in list) {
+                            val v = dp.getValue(ValueKey.EdaSet.SKIN_CONDUCTANCE)
+                            if (v > 0f) values.add(v.toDouble())
+                        }
+                        val elapsed = System.currentTimeMillis() - startMs
+                        val pct = ((elapsed * 100) / 15_000L).toInt().coerceIn(0, 100)
+                        _measureState.value = SensorMeasureState(true, "EDA", "Замер EDA ($pct%)", hint, 0, pct)
+                        if (elapsed >= 15_000L) {
+                            if (values.isNotEmpty()) {
+                                val avg = values.average()
+                                val ts = System.currentTimeMillis()
+                                queueStore.enqueue(HealthSampleEntity("gw7_eda_$ts", "eda", avg, ts, ts))
+                                onSamplesQueued()
+                                stopActiveMeasurement()
+                                _measureState.value = SensorMeasureState(false, "EDA", String.format("EDA: %.2f µS", avg), progressPercent = 100)
+                            } else {
+                                stopActiveMeasurement()
+                                _measureState.value = SensorMeasureState(false, "EDA", "Нет данных EDA")
+                            }
+                        }
+                    }
+                    override fun onFlushCompleted() = Unit
+                    override fun onError(error: HealthTracker.TrackerError) {
+                        stopActiveMeasurement()
+                        _measureState.value = SensorMeasureState(false, "EDA", "Ошибка EDA: ${error.name}")
+                    }
+                })
+            }
+        }
+    }
+
+    fun toggleSleepTracking() {
+        if (_isSleepTracking.value) stopSleepTracking() else startSleepTracking()
+    }
+
+    private fun startSleepTracking() {
+        ensureConnected {
+            if (_isSleepTracking.value) return@ensureConnected
+            val supported = trackingService?.trackingCapability?.supportHealthTrackerTypes ?: emptyList()
+            sleepStartMs = System.currentTimeMillis()
+            _isSleepTracking.value = true
+
+            var lastHrSaved = 0L
+            var lastTempSaved = 0L
+
+            if (supported.contains(HealthTrackerType.ACCELEROMETER_CONTINUOUS)) {
+                trackingService?.getHealthTracker(HealthTrackerType.ACCELEROMETER_CONTINUOUS)?.let { acc ->
+                    acc.setEventListener(object : HealthTracker.TrackerEventListener {
+                        override fun onDataReceived(list: MutableList<DataPoint>) {
+                            // Continuous motion monitoring keeps sensor pipeline active overnight
+                            list.lastOrNull()?.let { dp ->
+                                val mag = abs(dp.getValue(ValueKey.AccelerometerSet.ACCELEROMETER_X)) +
+                                    abs(dp.getValue(ValueKey.AccelerometerSet.ACCELEROMETER_Y)) +
+                                    abs(dp.getValue(ValueKey.AccelerometerSet.ACCELEROMETER_Z))
+                                if (mag < 0) Log.v(TAG, "acc $mag")
+                            }
+                        }
+                        override fun onFlushCompleted() = Unit
+                        override fun onError(error: HealthTracker.TrackerError) = Unit
+                    })
+                    sleepTrackers.add(acc)
+                }
+            }
+
+            if (supported.contains(HealthTrackerType.HEART_RATE_CONTINUOUS)) {
+                trackingService?.getHealthTracker(HealthTrackerType.HEART_RATE_CONTINUOUS)?.let { hrTracker ->
+                    hrTracker.setEventListener(object : HealthTracker.TrackerEventListener {
+                        override fun onDataReceived(list: MutableList<DataPoint>) {
+                            val now = System.currentTimeMillis()
+                            if (now - lastHrSaved >= 300_000L) {
+                                val hr = list.lastOrNull()?.getValue(ValueKey.HeartRateSet.HEART_RATE) ?: 0
+                                if (hr > 0) {
+                                    lastHrSaved = now
+                                    BridgeRepository.setLatestHeartRate(hr)
+                                    queueStore.enqueue(HealthSampleEntity("gw7_sleep_hr_$now", "heart_rate", hr.toDouble(), now, now))
+                                    onSamplesQueued()
+                                }
+                            }
+                        }
+                        override fun onFlushCompleted() = Unit
+                        override fun onError(error: HealthTracker.TrackerError) = Unit
+                    })
+                    sleepTrackers.add(hrTracker)
+                }
+            }
+
+            if (supported.contains(HealthTrackerType.SKIN_TEMPERATURE_CONTINUOUS)) {
+                trackingService?.getHealthTracker(HealthTrackerType.SKIN_TEMPERATURE_CONTINUOUS)?.let { tempTracker ->
+                    tempTracker.setEventListener(object : HealthTracker.TrackerEventListener {
+                        override fun onDataReceived(list: MutableList<DataPoint>) {
+                            val now = System.currentTimeMillis()
+                            if (now - lastTempSaved >= 900_000L) {
+                                val temp = list.lastOrNull()?.getValue(ValueKey.SkinTemperatureSet.OBJECT_TEMPERATURE) ?: 0f
+                                if (temp > 20f) {
+                                    lastTempSaved = now
+                                    queueStore.enqueue(HealthSampleEntity("gw7_sleep_temp_$now", "skin_temp", temp.toDouble(), now, now))
+                                    onSamplesQueued()
+                                }
+                            }
+                        }
+                        override fun onFlushCompleted() = Unit
+                        override fun onError(error: HealthTracker.TrackerError) = Unit
+                    })
+                    sleepTrackers.add(tempTracker)
+                }
+            }
+            _measureState.value = SensorMeasureState(false, "Сон", "Ночной трекер сна включён")
+        }
+    }
+
+    private fun stopSleepTracking() {
+        sleepTrackers.forEach { runCatching { it.unsetEventListener() } }
+        sleepTrackers.clear()
+        val endMs = System.currentTimeMillis()
+        if (sleepStartMs > 0L && endMs > sleepStartMs) {
+            val mins = ((endMs - sleepStartMs) / 60_000L).coerceAtLeast(1L)
+            queueStore.enqueue(
+                HealthSampleEntity("gw7_sleep_$sleepStartMs", "sleep", mins.toDouble(), sleepStartMs, endMs)
+            )
+            onSamplesQueued()
+            _measureState.value = SensorMeasureState(false, "Сон", "Сон сохранён: $mins мин")
+        }
+        sleepStartMs = 0L
+        _isSleepTracking.value = false
     }
 }

@@ -4,7 +4,12 @@ struct HealthTabView: View {
     @ObservedObject var bridge: BluetoothBridgeManager
     @AppStorage("bridge_steps_goal") private var stepsGoal: Int = 10_000
     @AppStorage("bridge_calories_goal") private var caloriesGoal: Int = 500
+    @AppStorage("bridge_profile_height_cm") private var profileHeightCm: Int = 175
+    @AppStorage("bridge_profile_weight_kg") private var profileWeightKg: Int = 75
+    @AppStorage("bridge_profile_age") private var profileAge: Int = 25
+    @AppStorage("bridge_profile_gender") private var profileGender: Int = 0
     @State private var showGoals = false
+    @State private var showBodyProfile = false
 
     var body: some View {
         NavigationStack {
@@ -14,6 +19,7 @@ struct HealthTabView: View {
                     allMetricsGridCard
                     ecgCard
                     biaCard
+                    ppgAndSweatCard
                     heartAndWorkoutsCard
                     syncCard
                 }
@@ -191,6 +197,20 @@ struct HealthTabView: View {
                     icon: "thermometer.medium",
                     color: .mint
                 )
+                metricBox(
+                    title: "Темп. среды",
+                    value: ext.latestAmbientTempC != nil ? String(format: "%.1f°C", ext.latestAmbientTempC!) : "—",
+                    sub: "Окружение",
+                    icon: "sun.max.fill",
+                    color: .yellow
+                )
+                metricBox(
+                    title: "EDA",
+                    value: ext.latestEdaMicroS != nil ? String(format: "%.2f µS", ext.latestEdaMicroS!) : "—",
+                    sub: "Стресс/кожа",
+                    icon: "bolt.heart.fill",
+                    color: .teal
+                )
             }
         }
         .padding(18)
@@ -263,11 +283,88 @@ struct HealthTabView: View {
                     metricBox(title: "Мышцы", value: String(format: "%.1f кг", bia.skeletalMuscleMass), sub: "Skeletal", icon: "figure.strengthtraining.traditional", color: .green)
                     metricBox(title: "Вода", value: String(format: "%.1f кг", bia.totalBodyWater), sub: "Body Water", icon: "humidity.fill", color: .cyan)
                     metricBox(title: "Метаболизм", value: "\(Int(bia.basalMetabolicRate))", sub: "ккал/день", icon: "flame.fill", color: .red)
+                    if let fatMass = bia.bodyFatMass, fatMass > 0 {
+                        metricBox(title: "Масса жира", value: String(format: "%.1f кг", fatMass), sub: "Fat Mass", icon: "scalemass.fill", color: .orange)
+                    }
+                    if let ffm = bia.fatFreeMass, ffm > 0 {
+                        metricBox(title: "Безжировая", value: String(format: "%.1f кг", ffm), sub: "Fat-Free", icon: "figure.arms.open", color: .blue)
+                    }
                 }
             } else {
                 Text("Запустите замер «BIA» на часах и приложите 2 пальца к обеим кнопкам.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+
+            DisclosureGroup("Профиль тела (рост/вес/возраст)", isExpanded: $showBodyProfile) {
+                VStack(spacing: 10) {
+                    Stepper("Рост: \(profileHeightCm) см", value: $profileHeightCm, in: 120...230)
+                    Stepper("Вес: \(profileWeightKg) кг", value: $profileWeightKg, in: 35...200)
+                    Stepper("Возраст: \(profileAge) лет", value: $profileAge, in: 10...100)
+                    Picker("Пол", selection: $profileGender) {
+                        Text("Мужской").tag(0)
+                        Text("Женский").tag(1)
+                    }
+                    .pickerStyle(.segmented)
+                    Button {
+                        bridge.sendUserProfile(
+                            heightCm: profileHeightCm,
+                            weightKg: profileWeightKg,
+                            age: profileAge,
+                            gender: profileGender
+                        )
+                    } label: {
+                        Label("Синхронизировать с часами", systemImage: "arrow.triangle.2.circlepath")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.blue)
+                    .disabled(!bridge.l2capReady)
+                }
+                .font(.subheadline)
+                .padding(.top, 6)
+            }
+        }
+        .padding(18)
+        .liquidGlass(cornerRadius: 24)
+    }
+
+    private var ppgAndSweatCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Дыхание (PPG) и Пот", systemImage: "wind")
+                    .font(.headline)
+                    .foregroundStyle(.cyan)
+                Spacer()
+                if let ppg = bridge.healthKit.latestPpgResp {
+                    Text("\(ppg.respiratoryRateBpm) вд/мин")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.cyan)
+                }
+            }
+
+            if let ppg = bridge.healthKit.latestPpgResp, ppg.samples.count > 2 {
+                EcgWaveformView(samples: ppg.samples)
+                    .frame(height: 80)
+                    .background(Color.cyan.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            } else {
+                Text("Запустите «Дых» на часах (20с) для расчёта частоты дыхания и пульсовой волны PPG.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if let sweat = bridge.healthKit.latestSweatLoss {
+                Divider().overlay(Color.white.opacity(0.12))
+                HStack {
+                    Label("Потеря пота", systemImage: "drop.degreesign.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.teal)
+                    Spacer()
+                    Text("\(Int(sweat.sweatLossMl)) мл")
+                        .font(.subheadline.weight(.bold))
+                }
             }
         }
         .padding(18)
