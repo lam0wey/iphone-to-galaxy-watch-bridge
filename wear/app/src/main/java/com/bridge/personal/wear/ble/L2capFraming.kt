@@ -12,6 +12,8 @@ object PacketType {
     const val FIND_DEVICE: Byte = 0x03
     const val CLIPBOARD_SYNC: Byte = 0x04
     const val MUTE_RULE: Byte = 0x05
+    const val DISCOVERED_APPS: Byte = 0x06
+    const val QUICK_REPLY: Byte = 0x07
 
     const val HEALTH_BATCH: Byte = 0x10
     const val HEALTH_ACK: Byte = 0x11

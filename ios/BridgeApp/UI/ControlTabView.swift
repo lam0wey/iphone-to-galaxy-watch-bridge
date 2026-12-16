@@ -7,6 +7,7 @@ struct ControlTabView: View {
     @State private var newAlarmLabel = ""
     @State private var newAlarmDaysMask = 0
     @State private var newMuteBundleId = ""
+    @State private var muteSearchQuery = ""
     @State private var showLogs = false
 
     private let weekdays: [(title: String, bit: Int)] = [
@@ -143,18 +144,32 @@ struct ControlTabView: View {
 
             Divider().overlay(Color.white.opacity(0.12))
 
-            ForEach(mutePresets, id: \.id) { preset in
+            TextField("Поиск среди всех приложений...", text: $muteSearchQuery)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .padding(8)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+
+            ForEach(filteredMuteApps, id: \.id) { app in
                 Toggle(isOn: Binding(
-                    get: { bridge.mutedBundleIds.contains(preset.id) },
-                    set: { muted in bridge.setMuteRule(bundleId: preset.id, muted: muted) }
+                    get: { bridge.mutedBundleIds.contains(app.id) },
+                    set: { muted in bridge.setMuteRule(bundleId: app.id, muted: muted) }
                 )) {
                     HStack(spacing: 10) {
-                        Image(systemName: preset.icon)
+                        Image(systemName: app.icon)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white)
                             .frame(width: 26, height: 26)
-                            .background(preset.color, in: Circle())
-                        Text(preset.name)
+                            .background(app.color, in: Circle())
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(app.name)
+                            if app.name != app.id {
+                                Text(app.id)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
                     }
                 }
                 .disabled(!bridge.l2capReady || bridge.muteAll)
@@ -217,5 +232,27 @@ struct ControlTabView: View {
         }
         .padding(18)
         .liquidGlass(cornerRadius: 24)
+    }
+
+    private var filteredMuteApps: [(name: String, id: String, icon: String, color: Color)] {
+        let presetMap = Dictionary(uniqueKeysWithValues: mutePresets.map { ($0.id, $0) })
+        let allIds = Set(mutePresets.map(\.id))
+            .union(bridge.discoveredBundleIds)
+            .union(bridge.mutedBundleIds)
+
+        let combined = allIds.map { id -> (name: String, id: String, icon: String, color: Color) in
+            if let preset = presetMap[id] {
+                return preset
+            }
+            let fallbackName = id.split(separator: ".").last.map(String.init) ?? id
+            return (fallbackName, id, "app.fill", .gray)
+        }
+        .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+
+        let q = muteSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return combined }
+        return combined.filter {
+            $0.name.localizedCaseInsensitiveContains(q) || $0.id.localizedCaseInsensitiveContains(q)
+        }
     }
 }

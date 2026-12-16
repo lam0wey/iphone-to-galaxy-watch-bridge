@@ -6,6 +6,8 @@ enum BridgePacketType: UInt8 {
     case findDevice = 0x03
     case clipboardSync = 0x04
     case muteRule = 0x05
+    case discoveredApps = 0x06
+    case quickReply = 0x07
 
     case healthBatch = 0x10
     case healthAck = 0x11

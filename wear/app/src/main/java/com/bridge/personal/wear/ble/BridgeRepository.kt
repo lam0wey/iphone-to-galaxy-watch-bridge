@@ -64,6 +64,9 @@ object BridgeRepository {
     private val _muteAll = MutableStateFlow(false)
     val muteAll: StateFlow<Boolean> = _muteAll.asStateFlow()
 
+    private val _discoveredBundleIds = MutableStateFlow<Set<String>>(emptySet())
+    val discoveredBundleIds: StateFlow<Set<String>> = _discoveredBundleIds.asStateFlow()
+
     private val _clipboardText = MutableStateFlow<String>("")
     val clipboardText: StateFlow<String> = _clipboardText.asStateFlow()
 
@@ -131,6 +134,7 @@ object BridgeRepository {
         val prefs = context.getSharedPreferences("bridge_mute_prefs", Context.MODE_PRIVATE)
         _muteAll.value = prefs.getBoolean("mute_all", false)
         _mutedBundleIds.value = prefs.getStringSet("muted_ids", emptySet()) ?: emptySet()
+        _discoveredBundleIds.value = prefs.getStringSet("discovered_ids", emptySet()) ?: emptySet()
     }
 
     fun saveMutePrefs(context: Context) {
@@ -138,7 +142,15 @@ object BridgeRepository {
             .edit()
             .putBoolean("mute_all", _muteAll.value)
             .putStringSet("muted_ids", _mutedBundleIds.value)
+            .putStringSet("discovered_ids", _discoveredBundleIds.value)
             .apply()
+    }
+
+    fun recordDiscoveredApp(context: Context, bundleId: String): Boolean {
+        if (bundleId.isBlank() || _discoveredBundleIds.value.contains(bundleId)) return false
+        _discoveredBundleIds.update { it + bundleId }
+        saveMutePrefs(context)
+        return true
     }
 
     fun setClipboardText(text: String) {

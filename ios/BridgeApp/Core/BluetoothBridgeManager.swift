@@ -44,6 +44,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     @Published var alarms: [BridgeAlarm] = []
     @Published var mutedBundleIds: Set<String> = []
     @Published var muteAll: Bool = false
+    @Published private(set) var discoveredBundleIds: Set<String> = []
     @Published private(set) var watchFreeStorageMb: Int = -1
     @Published private(set) var watchTotalStorageMb: Int = -1
     @Published private(set) var watchCanWriteSettings: Bool = false
@@ -75,6 +76,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     private let lastWatchUuidKey = "bridge_last_watch_uuid"
     private let muteAllDefaultsKey = "bridge_mute_all_v1"
     private let mutedIdsDefaultsKey = "bridge_muted_ids_v1"
+    private let discoveredIdsDefaultsKey = "bridge_discovered_ids_v1"
 
     override init() {
         super.init()
@@ -251,6 +253,9 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
         muteAll = UserDefaults.standard.bool(forKey: muteAllDefaultsKey)
         if let arr = UserDefaults.standard.stringArray(forKey: mutedIdsDefaultsKey) {
             mutedBundleIds = Set(arr)
+        }
+        if let disc = UserDefaults.standard.stringArray(forKey: discoveredIdsDefaultsKey) {
+            discoveredBundleIds = Set(disc)
         }
     }
 
@@ -563,6 +568,23 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
                     mutedBundleIds.remove(bundleId)
                 }
                 saveMuteRules()
+            }
+        case .discoveredApps:
+            if let arr = try? JSONDecoder().decode([String].self, from: frame.payload) {
+                discoveredBundleIds.formUnion(arr)
+                UserDefaults.standard.set(Array(discoveredBundleIds), forKey: discoveredIdsDefaultsKey)
+                log("Discovered \(discoveredBundleIds.count) apps from Watch")
+            }
+        case .quickReply:
+            if let obj = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any],
+               let replyText = obj["replyText"] as? String {
+                let title = obj["title"] as? String ?? "Уведомление"
+                UIPasteboard.general.string = replyText
+                postLocalNotification(
+                    title: "Быстрый ответ с часов",
+                    body: "«\(replyText)» для \(title) скопировано в буфер обмена"
+                )
+                log("Quick reply copied: \(replyText)")
             }
         default:
             break

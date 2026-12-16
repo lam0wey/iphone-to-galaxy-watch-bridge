@@ -184,6 +184,9 @@ class BridgeForegroundService : Service() {
 
         ancsClient = AncsClient(
             onNotificationAdded = { notif ->
+                if (notif.appId.isNotBlank() && BridgeRepository.recordDiscoveredApp(this, notif.appId)) {
+                    sendDiscoveredApps()
+                }
                 BridgeRepository.addOrUpdateNotification(notif)
                 if (!BridgeRepository.isMuted(notif.appId)) {
                     postWearNotification(notif)
@@ -291,6 +294,29 @@ class BridgeForegroundService : Service() {
         sendL2capPacket(PacketType.MUTE_RULE, json.toByteArray(Charsets.UTF_8))
     }
 
+    fun muteAppFromWatch(bundleId: String) {
+        if (bundleId.isBlank()) return
+        BridgeRepository.setMuteRule(bundleId, true)
+        BridgeRepository.saveMutePrefs(this)
+        val json = JSONObject().put("bundleId", bundleId).put("muted", true).toString()
+        sendL2capPacket(PacketType.MUTE_RULE, json.toByteArray(Charsets.UTF_8))
+    }
+
+    fun sendQuickReply(notif: AncsNotification, replyText: String) {
+        val json = JSONObject()
+            .put("appId", notif.appId)
+            .put("title", notif.title)
+            .put("replyText", replyText)
+            .toString()
+        sendL2capPacket(PacketType.QUICK_REPLY, json.toByteArray(Charsets.UTF_8))
+        performAncsAction(notif.uid, positive = false)
+    }
+
+    fun sendDiscoveredApps() {
+        val arr = JSONArray(BridgeRepository.discoveredBundleIds.value.sorted())
+        sendL2capPacket(PacketType.DISCOVERED_APPS, arr.toString().toByteArray(Charsets.UTF_8))
+    }
+
     fun flushHealthQueue() {
         val batch = healthQueue.peekBatch(50)
         if (batch.isNotEmpty()) {
@@ -320,6 +346,7 @@ class BridgeForegroundService : Service() {
                 onClientConnected = {
                     sendWatchBatteryStatus()
                     flushHealthQueue()
+                    sendDiscoveredApps()
                 },
                 onClientDisconnected = {}
             ).also { it.start() }

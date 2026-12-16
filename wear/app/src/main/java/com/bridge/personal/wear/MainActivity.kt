@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhonelinkRing
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Reply
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Vibration
@@ -494,6 +495,9 @@ private fun MediaCard(media: MediaState) {
 @Composable
 private fun NotificationCard(notif: AncsNotification) {
     val meta = AppRegistry.resolve(notif.appId)
+    var showReplies by remember { mutableStateOf(false) }
+    val quickReplies = listOf("Ок", "Перезвоню", "Занят", "Уже еду")
+
     Card(
         onClick = {},
         backgroundPainter = CardDefaults.cardBackgroundPainter(
@@ -505,7 +509,10 @@ private fun NotificationCard(notif: AncsNotification) {
             .padding(horizontal = 8.dp, vertical = 4.dp)
     ) {
         Column {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Box(
                     modifier = Modifier
                         .size(24.dp)
@@ -526,8 +533,21 @@ private fun NotificationCard(notif: AncsNotification) {
                     style = MaterialTheme.typography.caption2,
                     color = WatchColors.TextSecondary,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
+                if (notif.appId.isNotBlank()) {
+                    Icon(
+                        imageVector = Icons.Rounded.NotificationsOff,
+                        contentDescription = "Mute",
+                        tint = WatchColors.TextSecondary,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clickable {
+                                BridgeForegroundService.activeInstance?.muteAppFromWatch(notif.appId)
+                            }
+                    )
+                }
             }
             if (notif.title.isNotBlank()) {
                 Spacer(modifier = Modifier.height(4.dp))
@@ -552,7 +572,7 @@ private fun NotificationCard(notif: AncsNotification) {
             Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Button(
                     onClick = {
@@ -565,6 +585,15 @@ private fun NotificationCard(notif: AncsNotification) {
                 ) {
                     Text("Скрыть", style = MaterialTheme.typography.caption2)
                 }
+                Button(
+                    onClick = { showReplies = !showReplies },
+                    colors = ButtonDefaults.primaryButtonColors(
+                        backgroundColor = if (showReplies) WatchColors.AccentGreen else WatchColors.AccentBlue
+                    ),
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(Icons.Rounded.Reply, contentDescription = "Ответ", modifier = Modifier.size(16.dp))
+                }
                 if (notif.hasPositiveAction) {
                     Button(
                         onClick = {
@@ -576,6 +605,31 @@ private fun NotificationCard(notif: AncsNotification) {
                             .height(34.dp)
                     ) {
                         Text("Ок", style = MaterialTheme.typography.caption2)
+                    }
+                }
+            }
+            if (showReplies) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    quickReplies.chunked(2).forEach { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            pair.forEach { reply ->
+                                Button(
+                                    onClick = {
+                                        BridgeForegroundService.activeInstance?.sendQuickReply(notif, reply)
+                                    },
+                                    colors = ButtonDefaults.secondaryButtonColors(backgroundColor = WatchColors.SurfaceElevated),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(30.dp)
+                                ) {
+                                    Text(reply, style = MaterialTheme.typography.caption3, maxLines = 1)
+                                }
+                            }
+                        }
                     }
                 }
             }
