@@ -231,14 +231,18 @@ class SamsungSensorManager(
             tracker.setEventListener(object : HealthTracker.TrackerEventListener {
                 override fun onDataReceived(list: MutableList<DataPoint>) {
                     val dp = list.lastOrNull() ?: return
-                    val progress = dp.getValue(ValueKey.BiaSet.PROGRESS)
-                    val pct = progress.toInt().coerceIn(0, 100)
-                    _measureState.value = SensorMeasureState(true, "Состав тела", "Замер BIA ($pct%)", pct)
+                    val rawProgress = dp.getValue(ValueKey.BiaSet.PROGRESS).toDouble()
+                    val pct = (if (rawProgress <= 1.0) (rawProgress * 100.0).toInt() else rawProgress.toInt()).coerceIn(0, 100)
                     val status = dp.getValue(ValueKey.BiaSet.STATUS)
-                    if (status == 0 && pct >= 100) {
+                    val bodyFat = dp.getValue(ValueKey.BiaSet.BODY_FAT_RATIO).toDouble()
+
+                    val hint = if (pct == 0) "Приложите 2 пальца (код $status)" else "Замер BIA ($pct%)"
+                    _measureState.value = SensorMeasureState(true, "Состав тела", hint, pct)
+
+                    if (bodyFat > 0.0 || (status == 0 && pct >= 100)) {
                         val json = JSONObject().apply {
                             put("timestampMs", System.currentTimeMillis())
-                            put("bodyFatRatio", dp.getValue(ValueKey.BiaSet.BODY_FAT_RATIO).toDouble())
+                            put("bodyFatRatio", bodyFat)
                             put("skeletalMuscleMass", dp.getValue(ValueKey.BiaSet.SKELETAL_MUSCLE_MASS).toDouble())
                             put("totalBodyWater", dp.getValue(ValueKey.BiaSet.TOTAL_BODY_WATER).toDouble())
                             put("basalMetabolicRate", dp.getValue(ValueKey.BiaSet.BASAL_METABOLIC_RATE).toDouble())
