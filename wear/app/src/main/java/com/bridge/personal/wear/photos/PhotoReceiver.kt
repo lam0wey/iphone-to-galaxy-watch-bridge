@@ -255,16 +255,19 @@ class PhotoReceiver(
         runCatching {
             val timestampMs = synchronized(galleryOrderLock) {
                 val now = System.currentTimeMillis()
-                lastGalleryOrderMs = maxOf(now, lastGalleryOrderMs + 1000L)
+                lastGalleryOrderMs = maxOf(now, lastGalleryOrderMs + 2000L)
                 lastGalleryOrderMs
             }
+            file.setLastModified(timestampMs)
+            val timestampSec = timestampMs / 1000L
             val resolver = context.contentResolver
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, file.name)
                 put(MediaStore.Images.Media.MIME_TYPE, mimeType)
                 put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Bridge")
                 put(MediaStore.Images.Media.DATE_TAKEN, timestampMs)
-                put(MediaStore.Images.Media.DATE_ADDED, timestampMs / 1000L)
+                put(MediaStore.Images.Media.DATE_ADDED, timestampSec)
+                put(MediaStore.Images.Media.DATE_MODIFIED, timestampSec)
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
             val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return
@@ -275,6 +278,9 @@ class PhotoReceiver(
             }
             values.clear()
             values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            values.put(MediaStore.Images.Media.DATE_TAKEN, timestampMs)
+            values.put(MediaStore.Images.Media.DATE_ADDED, timestampSec)
+            values.put(MediaStore.Images.Media.DATE_MODIFIED, timestampSec)
             resolver.update(uri, values, null, null)
             Log.i(TAG, "Exported to Watch system gallery: ${file.name}")
         }.onFailure { e ->
