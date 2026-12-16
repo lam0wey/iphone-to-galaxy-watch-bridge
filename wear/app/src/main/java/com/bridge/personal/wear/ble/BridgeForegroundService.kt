@@ -351,6 +351,15 @@ class BridgeForegroundService : Service() {
         }
     }
 
+    fun logWaterFromWatch(deltaMl: Int = 250) {
+        val json = JSONObject()
+            .put("deltaMl", deltaMl)
+            .put("timestampMs", System.currentTimeMillis())
+            .toString()
+        sendL2capPacket(PacketType.WATER_LOG, json.toByteArray(Charsets.UTF_8))
+        triggerShortVibration(longArrayOf(0, 40))
+    }
+
     private fun isLowBattery(): Boolean = lastReportedBatteryPct in 1..14 && !isWatchCharging()
 
     private fun isQuietModeActive(): Boolean = isWatchCharging() || samsungSensorManager.isSleepTracking.value

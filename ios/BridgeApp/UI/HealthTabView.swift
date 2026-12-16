@@ -4,6 +4,7 @@ struct HealthTabView: View {
     @ObservedObject var bridge: BluetoothBridgeManager
     @AppStorage("bridge_steps_goal") private var stepsGoal: Int = 10_000
     @AppStorage("bridge_calories_goal") private var caloriesGoal: Int = 500
+    @AppStorage("bridge_water_goal_ml") private var waterBaseGoalMl: Int = 2000
     @AppStorage("bridge_profile_height_cm") private var profileHeightCm: Int = 175
     @AppStorage("bridge_profile_weight_kg") private var profileWeightKg: Int = 75
     @AppStorage("bridge_profile_age") private var profileAge: Int = 25
@@ -16,7 +17,9 @@ struct HealthTabView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     activityRingsCard
+                    energyScoreCard
                     historyEntryCard
+                    hydrationCard
                     allMetricsGridCard
                     remoteBioActiveCard
                     ecgCard
@@ -70,6 +73,90 @@ struct HealthTabView: View {
             .liquidGlass(cornerRadius: 22)
         }
         .buttonStyle(.plain)
+    }
+
+    private var energyScoreCard: some View {
+        let snap = bridge.healthKit.analytics
+        let progress = Double(snap.energyScore) / 100.0
+        let ringColor: Color = snap.energyScore >= 80 ? .green : (snap.energyScore >= 60 ? .cyan : (snap.energyScore >= 40 ? .orange : .red))
+
+        return HStack(spacing: 16) {
+            ZStack {
+                MetricRingView(progress: progress, color: ringColor, lineWidth: 9)
+                    .frame(width: 68, height: 68)
+                Text(snap.energyScore > 0 ? "\(snap.energyScore)" : "—")
+                    .font(.system(.title3, design: .rounded, weight: .bold))
+                    .foregroundStyle(snap.energyScore > 0 ? ringColor : .secondary)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Индекс готовности")
+                        .font(.headline)
+                    Spacer()
+                    Text(snap.energyLabel)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(ringColor)
+                }
+                Text(snap.energyAdvice)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(16)
+        .liquidGlass(cornerRadius: 22)
+    }
+
+    private var hydrationCard: some View {
+        let sweatBonus = bridge.healthKit.analytics.todaySweatMl
+        let totalGoal = max(waterBaseGoalMl + sweatBonus, 500)
+        let current = bridge.healthKit.todayWaterMl
+        let progress = min(Double(current) / Double(totalGoal), 1.0)
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Вода и гидратация", systemImage: "drop.fill")
+                    .font(.headline)
+                    .foregroundStyle(.cyan)
+                Spacer()
+                Text("\(current) / \(totalGoal) мл")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(.cyan)
+            }
+
+            ProgressView(value: progress)
+                .tint(.cyan)
+
+            if sweatBonus > 0 {
+                Text("База \(waterBaseGoalMl) мл + \(sweatBonus) мл за потерю пота")
+                    .font(.caption2)
+                    .foregroundStyle(.teal)
+            }
+
+            HStack(spacing: 8) {
+                Button("-250") {
+                    bridge.healthKit.addWater(deltaMl: -250)
+                }
+                .buttonStyle(.bordered)
+                .tint(.secondary)
+
+                Button("+250 мл") {
+                    bridge.healthKit.addWater(deltaMl: 250)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.cyan)
+                .frame(maxWidth: .infinity)
+
+                Button("+500 мл") {
+                    bridge.healthKit.addWater(deltaMl: 500)
+                }
+                .buttonStyle(.bordered)
+                .tint(.cyan)
+            }
+            .font(.caption.weight(.semibold))
+        }
+        .padding(16)
+        .liquidGlass(cornerRadius: 22)
     }
 
     private var activityRingsCard: some View {
@@ -402,10 +489,19 @@ struct HealthTabView: View {
     }
 
     private var biaCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("Состав тела (BIA)", systemImage: "figure.stand")
-                .font(.headline)
-                .foregroundStyle(.blue)
+        let snap = bridge.healthKit.analytics
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Состав тела (BIA)", systemImage: "figure.stand")
+                    .font(.headline)
+                    .foregroundStyle(.blue)
+                Spacer()
+                if snap.bmiValue > 0 {
+                    Text(String(format: "ИМТ %.1f • %@", snap.bmiValue, snap.bmiCategory))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+            }
 
             if let bia = bridge.healthKit.latestBia {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {

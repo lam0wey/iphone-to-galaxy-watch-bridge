@@ -26,6 +26,7 @@ object PacketType {
     const val SWEAT_LOSS_RECORD: Byte = 0x18
     const val REMOTE_SENSOR_CMD: Byte = 0x19
     const val SENSOR_STATUS: Byte = 0x1A
+    const val WATER_LOG: Byte = 0x1B
 
     const val PHOTO_META: Byte = 0x20
     const val PHOTO_CHUNK: Byte = 0x21

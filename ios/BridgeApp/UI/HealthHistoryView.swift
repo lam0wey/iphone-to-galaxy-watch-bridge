@@ -210,6 +210,114 @@ struct HealthHistoryView: View {
                 .padding(18)
                 .liquidGlass(cornerRadius: 24)
             }
+
+            if !snap.vitals.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Label("Ночные показатели (Vitals)", systemImage: "waveform.path.ecg.rectangle.fill")
+                            .font(.headline)
+                            .foregroundStyle(.teal)
+                        Spacer()
+                        Text(snap.vitalsOutOfRangeCount >= 2 ? "Внимание" : "В норме")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(snap.vitalsOutOfRangeCount >= 2 ? .orange : .green)
+                    }
+
+                    if snap.vitalsOutOfRangeCount >= 2 {
+                        Text("\(snap.vitalsOutOfRangeCount) показателя вышли за пределы вашей 7-дневной нормы. Рекомендуется отдых.")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                        ForEach(snap.vitals) { v in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Image(systemName: v.icon)
+                                        .font(.caption)
+                                        .foregroundStyle(v.isInRange ? .green : .orange)
+                                    Text(v.title)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Image(systemName: v.isInRange ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(v.isInRange ? .green : .orange)
+                                }
+                                Text(v.valueText)
+                                    .font(.subheadline.weight(.bold))
+                                Text(v.baselineText)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(10)
+                            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        }
+                    }
+                }
+                .padding(18)
+                .liquidGlass(cornerRadius: 24)
+            }
+
+            if !snap.hrZones.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    Label("Пульсовые зоны (7 дней)", systemImage: "flame.fill")
+                        .font(.headline)
+                        .foregroundStyle(.orange)
+
+                    ForEach(snap.hrZones) { z in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("Z\(z.id) \(z.name)")
+                                    .font(.caption.weight(.semibold))
+                                Spacer()
+                                Text("\(z.rangeText) • \(Int(z.percent.rounded()))%")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            ProgressView(value: min(max(z.percent / 100.0, 0), 1))
+                                .tint(zoneColor(z.id))
+                        }
+                    }
+                }
+                .padding(18)
+                .liquidGlass(cornerRadius: 24)
+            }
+
+            if healthKit.biaHistory.count >= 2 {
+                let biaSorted = Array(healthKit.biaHistory.prefix(15).reversed())
+                VStack(alignment: .leading, spacing: 12) {
+                    Label("Динамика состава тела (BIA)", systemImage: "figure.stand")
+                        .font(.headline)
+                        .foregroundStyle(.blue)
+
+                    Chart {
+                        ForEach(biaSorted) { b in
+                            let d = Date(timeIntervalSince1970: Double(b.timestampMs) / 1000.0)
+                            LineMark(
+                                x: .value("Дата", d),
+                                y: .value("Жир %", b.bodyFatRatio),
+                                series: .value("Метрика", "Жир %")
+                            )
+                            .foregroundStyle(.orange)
+                            LineMark(
+                                x: .value("Дата", d),
+                                y: .value("Мышцы кг", b.skeletalMuscleMass),
+                                series: .value("Метрика", "Мышцы кг")
+                            )
+                            .foregroundStyle(.green)
+                        }
+                    }
+                    .frame(height: 150)
+
+                    HStack(spacing: 16) {
+                        Label("Жир (%)", systemImage: "circle.fill").font(.caption2).foregroundStyle(.orange)
+                        Label("Мышцы (кг)", systemImage: "circle.fill").font(.caption2).foregroundStyle(.green)
+                    }
+                }
+                .padding(18)
+                .liquidGlass(cornerRadius: 24)
+            }
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Label("Шаги (7 дней)", systemImage: "figure.walk")
@@ -445,6 +553,16 @@ struct HealthHistoryView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
         .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private func zoneColor(_ id: Int) -> Color {
+        switch id {
+        case 1: return .gray
+        case 2: return .blue
+        case 3: return .green
+        case 4: return .orange
+        default: return .red
+        }
     }
 
     private func qualityColor(_ score: Int) -> Color {

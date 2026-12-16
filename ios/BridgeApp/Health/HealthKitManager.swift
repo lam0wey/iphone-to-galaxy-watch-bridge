@@ -99,6 +99,23 @@ struct HealthTrendItem: Identifiable {
     let isUp: Bool
 }
 
+struct VitalMetricStatus: Identifiable {
+    let id: String
+    let title: String
+    let valueText: String
+    let baselineText: String
+    let isInRange: Bool
+    let icon: String
+}
+
+struct HrZoneStat: Identifiable {
+    let id: Int
+    let name: String
+    let rangeText: String
+    let count: Int
+    let percent: Double
+}
+
 struct HealthAnalyticsSnapshot {
     var sleepDays: [SleepDayStat] = []
     var avgSleepMinutes: Int = 0
@@ -115,6 +132,15 @@ struct HealthAnalyticsSnapshot {
     var vo2MaxEstimate: Double = 0
     var vo2MaxLevel: String = "—"
     var trends: [HealthTrendItem] = []
+    var energyScore: Int = 0
+    var energyLabel: String = "Нет данных"
+    var energyAdvice: String = "Носите часы днём и ночью для расчёта индекса готовности."
+    var vitals: [VitalMetricStatus] = []
+    var vitalsOutOfRangeCount: Int = 0
+    var hrZones: [HrZoneStat] = []
+    var bmiValue: Double = 0
+    var bmiCategory: String = "—"
+    var todaySweatMl: Int = 0
 }
 
 /// Manages health metrics with a built-in local persistent store (works on free Apple IDs
@@ -139,6 +165,7 @@ final class HealthKitManager: ObservableObject {
     @Published private(set) var ppgHistory: [PpgRespRecord] = []
     @Published private(set) var sweatHistory: [SweatLossRecord] = []
     @Published private(set) var analytics = HealthAnalyticsSnapshot()
+    @Published private(set) var todayWaterMl: Int = 0
     @Published private(set) var pendingBufferCount = 0
 
     private let store = HKHealthStore()
@@ -177,6 +204,7 @@ final class HealthKitManager: ObservableObject {
     private var localStoreURL: URL { appSupportDir.appendingPathComponent("local_health_store.json") }
 
     init() {
+        todayWaterMl = UserDefaults.standard.integer(forKey: Self.waterDayKey())
         loadLocalStore()
         loadPendingBuffer()
         refreshTodaySummary(completion: nil)
@@ -415,11 +443,33 @@ final class HealthKitManager: ObservableObject {
             self.localSweatHistory.insert(record, at: 0)
             if self.localSweatHistory.count > 30 { self.localSweatHistory.removeLast() }
             let hist = self.localSweatHistory
+            let snap = self.computeAnalyticsLocked()
             DispatchQueue.main.async {
                 self.latestSweatLoss = record
                 self.sweatHistory = hist
+                self.analytics = snap
             }
             self.pruneAndSaveLocalStoreLocked()
+        }
+    }
+
+    private static let waterDateFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy_MM_dd"
+        return df
+    }()
+
+    private static func waterDayKey() -> String {
+        "bridge_water_\(waterDateFormatter.string(from: Date()))"
+    }
+
+    func addWater(deltaMl: Int) {
+        let key = Self.waterDayKey()
+        let current = UserDefaults.standard.integer(forKey: key)
+        let updated = max(0, current + deltaMl)
+        UserDefaults.standard.set(updated, forKey: key)
+        DispatchQueue.main.async {
+            self.todayWaterMl = updated
         }
     }
 
@@ -1015,6 +1065,156 @@ final class HealthKitManager: ObservableObject {
                     isPositive: pct > 0,
                     isUp: pct > 0
                 ))
+            }
+        }
+
+        // Today's Sweat Loss
+        snap.todaySweatMl = Int(
+            localSweatHistory
+                .filter { $0.timestampMs >= todayStartMs }
+                .reduce(0.0) { $0 + $1.sweatLossMl }
+        )
+
+        // BMI from UserDefaults body profile
+        let hCm = UserDefaults.standard.integer(forKey: "bridge_profile_height_cm")
+        let wKg = UserDefaults.standard.integer(forKey: "bridge_profile_weight_kg")
+        let heightM = Double(hCm > 0 ? hCm : 175) / 100.0
+        let weightKg = Double(wKg > 0 ? wKg : 75)
+        let bmi = weightKg / (heightM * heightM)
+        snap.bmiValue = bmi
+        switch bmi {
+        case ..<18.5: snap.bmiCategory = "Дефицит"
+        case 18.5..<25.0: snap.bmiCategory = "Норма"
+        case 25.0..<30.0: snap.bmiCategory = "Избыток"
+        default: snap.bmiCategory = "Ожирение"
+        }
+
+        // HR Zones (1-5) over last 7 days
+        let savedAge = UserDefaults.standard.integer(forKey: "bridge_profile_age")
+        let age = savedAge > 0 ? savedAge : 25
+        let hrMax = 208.0 - 0.7 * Double(age)
+        let hr7d = allHrAndHrv.filter { $0.metric == "heart_rate" && $0.startMs >= windowStartMs }
+        if !hr7d.isEmpty {
+            var counts = [0, 0, 0, 0, 0]
+            for s in hr7d {
+                let ratio = s.value / hrMax
+                switch ratio {
+                case ..<0.60: counts[0] += 1
+                case 0.60..<0.70: counts[1] += 1
+                case 0.70..<0.80: counts[2] += 1
+                case 0.80..<0.90: counts[3] += 1
+                default: counts[4] += 1
+                }
+            }
+            let total = Double(hr7d.count)
+            let names = ["Разминка", "Жиросжигание", "Кардио", "Анаэробная", "Пик"]
+            let ranges = [
+                "<\(Int(hrMax * 0.6))",
+                "\(Int(hrMax * 0.6))–\(Int(hrMax * 0.7))",
+                "\(Int(hrMax * 0.7))–\(Int(hrMax * 0.8))",
+                "\(Int(hrMax * 0.8))–\(Int(hrMax * 0.9))",
+                "≥\(Int(hrMax * 0.9))"
+            ]
+            snap.hrZones = (0..<5).map { i in
+                HrZoneStat(
+                    id: i + 1,
+                    name: names[i],
+                    rangeText: "\(ranges[i]) уд",
+                    count: counts[i],
+                    percent: (Double(counts[i]) / total) * 100.0
+                )
+            }
+        }
+
+        // Nocturnal Vitals (4 metrics vs 7-day baseline)
+        let sleepHrsValid = snap.sleepDays.filter { $0.avgHr > 0 }
+        if let latestSleepHr = sleepHrsValid.last?.avgHr {
+            let baseHr = sleepHrsValid.reduce(0) { $0 + $1.avgHr } / sleepHrsValid.count
+            let ok = latestSleepHr <= baseHr + 6 && latestSleepHr >= baseHr - 10
+            snap.vitals.append(VitalMetricStatus(
+                id: "v_hr",
+                title: "Пульс во сне",
+                valueText: "\(latestSleepHr) уд/мин",
+                baselineText: "Норма ~\(baseHr)",
+                isInRange: ok,
+                icon: "heart.fill"
+            ))
+        }
+        if !snap.hrvDays.isEmpty, let latestHrv = snap.hrvDays.last?.value {
+            let baseHrv = snap.hrvDays.reduce(0.0) { $0 + $1.value } / Double(snap.hrvDays.count)
+            let ok = latestHrv >= baseHrv * 0.8
+            snap.vitals.append(VitalMetricStatus(
+                id: "v_hrv",
+                title: "HRV",
+                valueText: "\(Int(latestHrv)) мс",
+                baselineText: "Норма ~\(Int(baseHrv))",
+                isInRange: ok,
+                icon: "waveform.path.ecg"
+            ))
+        }
+        if !snap.tempDays.isEmpty, let latestTemp = snap.tempDays.last?.value {
+            let baseTemp = snap.tempDays.reduce(0.0) { $0 + $1.value } / Double(snap.tempDays.count)
+            let diff = latestTemp - baseTemp
+            let ok = abs(diff) <= 0.6
+            snap.vitals.append(VitalMetricStatus(
+                id: "v_temp",
+                title: "Темп. кожи",
+                valueText: String(format: "%.1f°C", latestTemp),
+                baselineText: String(format: "%+.1f° от нормы", diff),
+                isInRange: ok,
+                icon: "thermometer.medium"
+            ))
+        }
+        if !snap.spo2Days.isEmpty, let latestSpo2 = snap.spo2Days.last?.value {
+            let ok = latestSpo2 >= 95.0
+            snap.vitals.append(VitalMetricStatus(
+                id: "v_spo2",
+                title: "SpO2",
+                valueText: "\(Int(latestSpo2))%",
+                baselineText: "Норма ≥ 95%",
+                isInRange: ok,
+                icon: "lungs.fill"
+            ))
+        }
+        snap.vitalsOutOfRangeCount = snap.vitals.filter { !$0.isInRange }.count
+
+        // Energy Score (0-100)
+        let hasEnergyInputs = snap.avgSleepMinutes > 0 || snap.restingHrBpm > 0 || !snap.hrvDays.isEmpty
+        if hasEnergyInputs {
+            let latestQuality = validSleep.last?.qualityScore ?? snap.avgSleepQuality
+            let sleepPts = latestQuality > 0 ? (Double(latestQuality) / 100.0) * 40.0 : 26.0
+
+            var hrvPts = 20.0
+            if !snap.hrvDays.isEmpty, let latestHrv = snap.hrvDays.last?.value {
+                let baseHrv = snap.hrvDays.reduce(0.0) { $0 + $1.value } / Double(snap.hrvDays.count)
+                hrvPts = latestHrv >= baseHrv ? 28.0 : max(12.0, 28.0 * (latestHrv / max(baseHrv, 1.0)))
+            }
+
+            let rhrPts: Double
+            if snap.restingHrBpm <= 0 { rhrPts = 15.0 }
+            else if snap.restingHrBpm <= 60 { rhrPts = 20.0 }
+            else if snap.restingHrBpm <= 70 { rhrPts = 16.0 }
+            else if snap.restingHrBpm <= 80 { rhrPts = 12.0 }
+            else { rhrPts = 8.0 }
+
+            let yestSteps = snap.stepsDays.count >= 2 ? snap.stepsDays[snap.stepsDays.count - 2].value : 0
+            let actPts = (yestSteps >= 4000 && yestSteps <= 15000) ? 10.0 : 6.0
+
+            let score = min(max(Int(sleepPts + hrvPts + rhrPts + actPts), 10), 100)
+            snap.energyScore = score
+            switch score {
+            case 80...:
+                snap.energyLabel = "Отлично"
+                snap.energyAdvice = "Высокий запас сил — можно смело давать интенсивную нагрузку."
+            case 60..<80:
+                snap.energyLabel = "Хорошо"
+                snap.energyAdvice = "Сбалансированное состояние — подойдёт умеренная тренировка."
+            case 40..<60:
+                snap.energyLabel = "Умеренно"
+                snap.energyAdvice = "Организм восстанавливается — лучше выбрать лёгкую прогулку или растяжку."
+            default:
+                snap.energyLabel = "Нужен отдых"
+                snap.energyAdvice = "Низкая готовность — сфокусируйтесь на сне и восстановлении."
             }
         }
 

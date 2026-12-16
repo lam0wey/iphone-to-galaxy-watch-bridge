@@ -723,6 +723,12 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
                 watchSensorProgress = obj["progressPercent"] as? Int ?? 0
                 watchSleepTracking = obj["isSleepTracking"] as? Bool ?? false
             }
+        case .waterLog:
+            if let obj = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any] {
+                let delta = obj["deltaMl"] as? Int ?? 250
+                healthKit.addWater(deltaMl: delta)
+                log("Logged +\(delta) ml water from Watch")
+            }
         case .deviceStatus:
             if let obj = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any] {
                 watchFreeStorageMb = obj["freeStorageMb"] as? Int ?? -1

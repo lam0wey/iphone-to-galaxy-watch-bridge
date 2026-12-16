@@ -272,6 +272,13 @@ fun HealthScreen(onBack: () -> Unit) {
                             color = if (isSleepTracking) Color.Black else Color.White
                         )
                     }
+                    Button(
+                        onClick = { BridgeForegroundService.activeInstance?.logWaterFromWatch(250) },
+                        colors = ButtonDefaults.secondaryButtonColors(backgroundColor = WatchColors.SurfaceCard),
+                        modifier = Modifier.fillMaxWidth().height(34.dp)
+                    ) {
+                        Text("+250 мл воды", style = MaterialTheme.typography.caption2, color = WatchColors.AccentBlue)
+                    }
                 }
             }
         }

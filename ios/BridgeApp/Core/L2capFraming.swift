@@ -20,6 +20,7 @@ enum BridgePacketType: UInt8 {
     case sweatLossRecord = 0x18
     case remoteSensorCmd = 0x19
     case sensorStatus = 0x1A
+    case waterLog = 0x1B
 
     case photoMeta = 0x20
     case photoChunk = 0x21
