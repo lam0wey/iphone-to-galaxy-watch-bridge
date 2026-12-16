@@ -532,12 +532,10 @@ class BridgeForegroundService : Service() {
                     sendDiscoveredApps()
                     samsungSensorManager.pushCurrentStatus()
                     mainHandler.removeCallbacks(l2capKeepAliveRunnable)
-        mainHandler.removeCallbacks(smartAutomationRunnable)
                     mainHandler.postDelayed(l2capKeepAliveRunnable, 25_000)
                 },
                 onClientDisconnected = {
                     mainHandler.removeCallbacks(l2capKeepAliveRunnable)
-        mainHandler.removeCallbacks(smartAutomationRunnable)
                 }
             ).also { it.start() }
         }
@@ -742,6 +740,7 @@ class BridgeForegroundService : Service() {
                 mainHandler.removeCallbacks(advertisingWatchdog)
                 connectedIphone = device
                 ancsRetryCount = 0
+                l2capServer?.closeActiveClient()
                 BridgeRepository.setConnectionState(ConnectionState.CONNECTED, device.name ?: "iPhone")
                 updateServiceNotification("Connected: ${device.name ?: "iPhone"}")
                 connectToIphoneAncs(device)

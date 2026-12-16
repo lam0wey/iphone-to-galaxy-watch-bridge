@@ -83,6 +83,10 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     private var pendingWifiTransferIds: Set<String> = []
     private var tempPhotoURLs: [String: URL] = [:]
     private var l2capRetryCount = 0
+    private var isOpeningL2cap = false
+    private var l2capRetryWorkItem: DispatchWorkItem?
+    private var bleRecycleCount = 0
+    private var isRecyclingBleLink = false
 
     private let restoreIdentifier = "com.bridge.personal.ios.central"
     private let alarmsDefaultsKey = "bridge_saved_alarms_v1"
@@ -156,6 +160,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     @objc private func onAppWillEnterForeground() {
         if centralManager.state == .poweredOn && !l2capReady {
             l2capRetryCount = 0
+            bleRecycleCount = 0
             startScanning()
         }
     }
@@ -208,6 +213,10 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
 
     func resetConnection() {
         centralManager.stopScan()
+        cancelPendingL2capRetry()
+        isOpeningL2cap = false
+        bleRecycleCount = 0
+        isRecyclingBleLink = false
         if let p = connectedPeripheral {
             centralManager.cancelPeripheralConnection(p)
         }
@@ -228,14 +237,9 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
         }
         if !l2capReady {
             l2capRetryCount = 0
-            peripheral.writeValue(Data("RESET_L2CAP".utf8), for: char, type: .withResponse)
-            if let psmChar = psmCharacteristic {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                    if peripheral.state == .connected {
-                        peripheral.readValue(for: psmChar)
-                    }
-                }
-            }
+            bleRecycleCount = 0
+            isOpeningL2cap = false
+            scheduleL2capPsmRead(after: 1.0, resetWatchServer: true)
         }
         peripheral.writeValue(Data("PING".utf8), for: char, type: .withResponse)
         sendIphoneBattery()
@@ -555,19 +559,41 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
         }
     }
 
+    private func cancelPendingL2capRetry() {
+        l2capRetryWorkItem?.cancel()
+        l2capRetryWorkItem = nil
+    }
+
+    private func scheduleL2capPsmRead(after delay: TimeInterval, resetWatchServer: Bool = false) {
+        cancelPendingL2capRetry()
+        guard let p = connectedPeripheral,
+              p.state == .connected,
+              let psmChar = psmCharacteristic,
+              !l2capReady else {
+            return
+        }
+        if resetWatchServer, let ctrl = controlCharacteristic {
+            p.writeValue(Data("RESET_L2CAP".utf8), for: ctrl, type: .withResponse)
+        }
+        let item = DispatchWorkItem { [weak self, weak p] in
+            guard let self,
+                  let p,
+                  self.connectedPeripheral === p,
+                  p.state == .connected,
+                  !self.l2capReady,
+                  !self.isOpeningL2cap else {
+                return
+            }
+            p.readValue(for: psmChar)
+        }
+        l2capRetryWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
     private func handlePartialWriteRecovery() {
         log("L2CAP partial write — resetting channel")
         closeL2capChannel()
-        if let p = connectedPeripheral, p.state == .connected, let psmChar = psmCharacteristic {
-            if let ctrl = controlCharacteristic {
-                p.writeValue(Data("RESET_L2CAP".utf8), for: ctrl, type: .withResponse)
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-                if p.state == .connected {
-                    p.readValue(for: psmChar)
-                }
-            }
-        }
+        scheduleL2capPsmRead(after: 1.5, resetWatchServer: true)
     }
 
     private func writeL2capSync(_ data: Data) {
@@ -957,6 +983,8 @@ extension BluetoothBridgeManager: CBCentralManagerDelegate {
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         status = .connected
+        cancelPendingL2capRetry()
+        isOpeningL2cap = false
         l2capRetryCount = 0
         UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: lastWatchUuidKey)
         watchName = peripheral.name ?? "Galaxy Watch 7"
@@ -965,11 +993,31 @@ extension BluetoothBridgeManager: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        cancelPendingL2capRetry()
+        isOpeningL2cap = false
         controlCharacteristic = nil
         psmCharacteristic = nil
         closeL2capChannel()
         status = .connecting
-        central.connect(peripheral, options: nil)
+        log("Disconnected from Watch (\(error?.localizedDescription ?? "clean"))")
+        let options: [String: Any] = [
+            CBConnectPeripheralOptionNotifyOnConnectionKey: true,
+            CBConnectPeripheralOptionNotifyOnDisconnectionKey: true
+        ]
+        if isRecyclingBleLink {
+            isRecyclingBleLink = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self, weak peripheral] in
+                guard let self,
+                      let peripheral,
+                      self.connectedPeripheral === peripheral,
+                      peripheral.state == .disconnected else {
+                    return
+                }
+                self.centralManager.connect(peripheral, options: options)
+            }
+        } else {
+            central.connect(peripheral, options: options)
+        }
     }
 }
 
@@ -995,7 +1043,9 @@ extension BluetoothBridgeManager: CBPeripheralDelegate {
                 peripheral.setNotifyValue(true, for: char)
             case BridgeUuids.l2capPsmChar:
                 psmCharacteristic = char
-                peripheral.readValue(for: char)
+                if !l2capReady && !isOpeningL2cap {
+                    scheduleL2capPsmRead(after: 0.8)
+                }
             default:
                 break
             }
@@ -1009,6 +1059,8 @@ extension BluetoothBridgeManager: CBPeripheralDelegate {
         } else if characteristic.uuid == BridgeUuids.l2capPsmChar, data.count >= 2 {
             let psm = UInt16(data[0]) | (UInt16(data[1]) << 8)
             if psm > 0 {
+                guard !l2capReady, !isOpeningL2cap else { return }
+                isOpeningL2cap = true
                 log("Opening L2CAP channel PSM \(psm)...")
                 peripheral.openL2CAPChannel(CBL2CAPPSM(psm))
             }
@@ -1016,22 +1068,30 @@ extension BluetoothBridgeManager: CBPeripheralDelegate {
     }
 
     func peripheral(_ peripheral: CBPeripheral, didOpen channel: CBL2CAPChannel?, error: Error?) {
+        isOpeningL2cap = false
+        cancelPendingL2capRetry()
         guard error == nil, let channel else {
             log("L2CAP open failed: \(error?.localizedDescription ?? "unknown")")
-            if peripheral.state == .connected, l2capRetryCount < 5, let psmChar = psmCharacteristic {
+            if peripheral.state == .connected {
                 l2capRetryCount += 1
-                if let ctrl = controlCharacteristic {
-                    peripheral.writeValue(Data("RESET_L2CAP".utf8), for: ctrl, type: .withResponse)
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                    if peripheral.state == .connected {
-                        peripheral.readValue(for: psmChar)
-                    }
+                if l2capRetryCount == 1 {
+                    scheduleL2capPsmRead(after: 1.5, resetWatchServer: false)
+                } else if l2capRetryCount == 2 {
+                    scheduleL2capPsmRead(after: 2.0, resetWatchServer: true)
+                } else if bleRecycleCount < 3 {
+                    bleRecycleCount += 1
+                    isRecyclingBleLink = true
+                    log("L2CAP stuck — recycling BLE link (\(bleRecycleCount)/3)...")
+                    centralManager.cancelPeripheralConnection(peripheral)
+                } else {
+                    log("L2CAP recovery paused — tap Ping or Reconnect")
                 }
             }
             return
         }
         l2capRetryCount = 0
+        bleRecycleCount = 0
+        isRecyclingBleLink = false
         closeL2capChannel()
         l2capChannel = channel
         channel.inputStream.delegate = self
@@ -1065,13 +1125,7 @@ extension BluetoothBridgeManager: StreamDelegate {
         if eventCode == .endEncountered || eventCode == .errorOccurred {
             log("L2CAP stream closed/errored, scheduling recovery...")
             closeL2capChannel()
-            if let p = connectedPeripheral, p.state == .connected, let psmChar = psmCharacteristic {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-                    if p.state == .connected {
-                        p.readValue(for: psmChar)
-                    }
-                }
-            }
+            scheduleL2capPsmRead(after: 2.0, resetWatchServer: false)
             return
         }
         guard eventCode == .hasBytesAvailable, let input = aStream as? InputStream else { return }

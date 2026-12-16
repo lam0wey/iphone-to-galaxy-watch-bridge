@@ -37,6 +37,7 @@ class L2capBridgeServer(
 
     @Volatile
     private var running = false
+    private var lastRestartMs = 0L
 
     @Synchronized
     fun start(): Int {
@@ -94,6 +95,12 @@ class L2capBridgeServer(
     @Synchronized
     fun restartServer(): Int {
         if (!running) return 0
+        val now = System.currentTimeMillis()
+        if (now - lastRestartMs < 1500L && psm > 0) {
+            closeActiveClient()
+            return psm
+        }
+        lastRestartMs = now
         closeActiveClient()
         try {
             serverSocket?.close()
