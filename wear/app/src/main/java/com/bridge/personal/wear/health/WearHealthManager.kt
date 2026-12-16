@@ -129,6 +129,7 @@ class WearHealthManager(
 
             dataPoints.getData(DataType.HEART_RATE_BPM).forEach { dp ->
                 val ts = bootEpochMs + dp.timeDurationFromBoot.toMillis()
+                if (dp.value > 0) BridgeRepository.recordOnWrist(System.currentTimeMillis())
                 BridgeRepository.setLatestHeartRate(dp.value.toInt())
                 queueStore.enqueue(
                     HealthSampleEntity(

@@ -108,6 +108,8 @@ class BridgeForegroundService : Service() {
 
     private var findWatchRingtone: Ringtone? = null
     private var ancsRetryCount = 0
+    private var isAutoWorkout = false
+    private var lastSedentaryAlertMs = 0L
     private val advertisingWatchdog = object : Runnable {
         override fun run() {
             if (connectedIphone == null && activeInstance != null) {
@@ -117,7 +119,7 @@ class BridgeForegroundService : Service() {
         }
     }
     private val antiLostRunnable = Runnable {
-        if (connectedIphone == null) {
+        if (connectedIphone == null && !isQuietModeActive()) {
             triggerShortVibration(longArrayOf(0, 250, 120, 250))
         }
     }
@@ -134,10 +136,10 @@ class BridgeForegroundService : Service() {
         val arr = JSONArray(BridgeRepository.discoveredBundleIds.value.sorted())
         sendL2capPacket(PacketType.DISCOVERED_APPS, arr.toString().toByteArray(Charsets.UTF_8))
     }
-    private val autoSleepWatchdogRunnable = object : Runnable {
+    private val smartAutomationRunnable = object : Runnable {
         override fun run() {
-            evaluateAutoSleep()
-            mainHandler.postDelayed(this, 600_000L)
+            evaluateSmartAutomations()
+            mainHandler.postDelayed(this, 120_000L)
         }
     }
 
@@ -170,7 +172,7 @@ class BridgeForegroundService : Service() {
             if (percent != lastReportedBatteryPct || charging != lastReportedCharging) {
                 lastReportedBatteryPct = percent
                 lastReportedCharging = charging
-                evaluateAutoSleep()
+                evaluateSmartAutomations()
                 val json = JSONObject()
                     .put("percent", percent)
                     .put("isCharging", charging)
@@ -223,7 +225,7 @@ class BridgeForegroundService : Service() {
                     sendDiscoveredApps()
                 }
                 BridgeRepository.addOrUpdateNotification(notif)
-                if (!BridgeRepository.isMuted(notif.appId)) {
+                if (!BridgeRepository.isMuted(notif.appId) && !isQuietModeActive()) {
                     postWearNotification(notif)
                 }
             },
@@ -261,8 +263,8 @@ class BridgeForegroundService : Service() {
 
         startForeground(FG_NOTIFICATION_ID, buildServiceNotification("Waiting for iPhone..."))
         startBridgeServerAndAdvertising()
-        mainHandler.removeCallbacks(autoSleepWatchdogRunnable)
-        mainHandler.postDelayed(autoSleepWatchdogRunnable, 5_000L)
+        mainHandler.removeCallbacks(smartAutomationRunnable)
+        mainHandler.postDelayed(smartAutomationRunnable, 5_000L)
         return START_STICKY
     }
 
@@ -271,7 +273,7 @@ class BridgeForegroundService : Service() {
         mainHandler.removeCallbacks(antiLostRunnable)
         mainHandler.removeCallbacks(advertisingWatchdog)
         mainHandler.removeCallbacks(l2capKeepAliveRunnable)
-        mainHandler.removeCallbacks(autoSleepWatchdogRunnable)
+        mainHandler.removeCallbacks(smartAutomationRunnable)
         try { unregisterReceiver(bondStateReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(batteryReceiver) } catch (_: Exception) {}
         stopFindWatch()
@@ -329,9 +331,14 @@ class BridgeForegroundService : Service() {
     }
 
     fun stopWorkout() {
+        isAutoWorkout = false
         healthManager.stopWorkout()
         samsungSensorManager.stopWorkoutSweatLoss()
     }
+
+    private fun isLowBattery(): Boolean = lastReportedBatteryPct in 1..14 && !isWatchCharging()
+
+    private fun isQuietModeActive(): Boolean = isWatchCharging() || samsungSensorManager.isSleepTracking.value
 
     private fun isWatchCharging(): Boolean {
         lastReportedCharging?.let { return it }
@@ -340,15 +347,50 @@ class BridgeForegroundService : Service() {
         return plugged != 0
     }
 
-    private fun evaluateAutoSleep() {
+    private fun evaluateSmartAutomations() {
+        val now = System.currentTimeMillis()
         val charging = isWatchCharging()
         if (charging) {
             if (samsungSensorManager.isSleepTracking.value) {
                 samsungSensorManager.stopSleepTracking(manual = false)
             }
+            if (samsungSensorManager.measureState.value.activeSensor == "Пот") {
+                samsungSensorManager.stopActiveMeasurement()
+            }
+            if (BridgeRepository.isWorkoutActive.value) {
+                stopWorkout()
+            }
             return
         }
-        if (BridgeRepository.isWorkoutActive.value) return
+        if (isLowBattery()) return
+
+        if (BridgeRepository.isWorkoutActive.value) {
+            val idleMs = now - BridgeRepository.lastStepActivityMs
+            if (isAutoWorkout && idleMs >= 5 * 60_000L) {
+                stopWorkout()
+                return
+            }
+            if (idleMs >= 10 * 60_000L) {
+                samsungSensorManager.probeOnWristAndRest { onWrist, _ ->
+                    if (!onWrist && BridgeRepository.isWorkoutActive.value) {
+                        stopWorkout()
+                    }
+                }
+            }
+            return
+        }
+
+        if (!samsungSensorManager.isSleepTracking.value) {
+            val steps2m = BridgeRepository.stepsInLast(120_000L, now)
+            if (steps2m >= 160) {
+                val hr = BridgeRepository.latestHeartRate.value
+                val type = if (steps2m >= 260 || hr >= 125) "running" else "walking"
+                isAutoWorkout = true
+                startWorkout(type)
+                triggerShortVibration(longArrayOf(0, 40))
+                return
+            }
+        }
 
         val cal = java.util.Calendar.getInstance()
         val hour = cal.get(java.util.Calendar.HOUR_OF_DAY)
@@ -366,7 +408,7 @@ class BridgeForegroundService : Service() {
         }
 
         if (!samsungSensorManager.isSleepTracking.value && !samsungSensorManager.autoSleepDismissedTonight) {
-            val idleMs = System.currentTimeMillis() - BridgeRepository.lastStepActivityMs
+            val idleMs = now - BridgeRepository.lastStepActivityMs
             val requiredIdleMs = if (isNight) 20 * 60_000L else 30 * 60_000L
             val maxRestHr = if (isNight) 85 else 75
             if (idleMs >= requiredIdleMs) {
@@ -376,6 +418,11 @@ class BridgeForegroundService : Service() {
                         samsungSensorManager.startSleepTracking(auto = true, customStartMs = backdatedStart)
                     }
                 }
+            }
+        } else if (!samsungSensorManager.isSleepTracking.value && hour in 10..20 && (lastReportedBatteryPct < 0 || lastReportedBatteryPct >= 20)) {
+            if (now - BridgeRepository.lastStepActivityMs >= 60 * 60_000L && now - lastSedentaryAlertMs >= 60 * 60_000L) {
+                lastSedentaryAlertMs = now
+                triggerShortVibration(longArrayOf(0, 80, 100, 80))
             }
         }
     }
@@ -443,12 +490,12 @@ class BridgeForegroundService : Service() {
                     sendDiscoveredApps()
                     samsungSensorManager.pushCurrentStatus()
                     mainHandler.removeCallbacks(l2capKeepAliveRunnable)
-        mainHandler.removeCallbacks(autoSleepWatchdogRunnable)
+        mainHandler.removeCallbacks(smartAutomationRunnable)
                     mainHandler.postDelayed(l2capKeepAliveRunnable, 25_000)
                 },
                 onClientDisconnected = {
                     mainHandler.removeCallbacks(l2capKeepAliveRunnable)
-        mainHandler.removeCallbacks(autoSleepWatchdogRunnable)
+        mainHandler.removeCallbacks(smartAutomationRunnable)
                 }
             ).also { it.start() }
         }

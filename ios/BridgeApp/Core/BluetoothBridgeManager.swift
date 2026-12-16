@@ -72,6 +72,8 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     private let l2capWriteQueue = DispatchQueue(label: "com.bridge.l2cap.write")
     private let offlinePhotoServer = OfflinePhotoServer()
     private var notifiedFullCharge = false
+    private var notifiedLowBattery = false
+    private var lastHighHrAlertDate: Date?
     private var findSoundTimer: Timer?
     private var cancellables = Set<AnyCancellable>()
     private var pendingWifiTransferIds: Set<String> = []
@@ -601,6 +603,12 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
                 } else if pct < 95 {
                     notifiedFullCharge = false
                 }
+                if pct in 1...15 && !charging && !notifiedLowBattery {
+                    notifiedLowBattery = true
+                    postLocalNotification(title: "Низкий заряд Galaxy Watch 7", body: "Осталось \(pct)%. Поставьте часы на зарядку.")
+                } else if pct >= 25 || charging {
+                    notifiedLowBattery = false
+                }
             }
         case .findDevice:
             if let obj = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any] {
@@ -649,7 +657,15 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
             struct BatchWrapper: Codable { let samples: [IncomingHealthSample] }
             if let batch = try? JSONDecoder().decode(BatchWrapper.self, from: frame.payload) {
                 if let latestHr = batch.samples.last(where: { $0.metric == "heart_rate" }) {
-                    latestHeartRateBpm = Int(latestHr.value)
+                    let bpm = Int(latestHr.value)
+                    latestHeartRateBpm = bpm
+                    if bpm >= 135 && !watchSleepTracking {
+                        let now = Date()
+                        if lastHighHrAlertDate == nil || now.timeIntervalSince(lastHighHrAlertDate!) > 1800 {
+                            lastHighHrAlertDate = now
+                            postLocalNotification(title: "Высокий пульс на часах", body: "Зафиксирован пульс \(bpm) уд/мин.")
+                        }
+                    }
                 }
                 lastSyncDate = Date()
                 healthKit.ingestBatch(batch.samples) { [weak self] ackIds in

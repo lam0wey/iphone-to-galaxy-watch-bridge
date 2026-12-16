@@ -209,10 +209,34 @@ object BridgeRepository {
     var recentStepsDuringSleep: Int = 0
         private set
 
+    @Volatile
+    var lastOnWristMs: Long = System.currentTimeMillis()
+        private set
+
+    private val stepEvents = ArrayDeque<Pair<Long, Int>>()
+
     fun recordStepActivity(steps: Int, nowMs: Long = System.currentTimeMillis()) {
         if (steps <= 0) return
         lastStepActivityMs = nowMs
         recentStepsDuringSleep += steps
+        synchronized(stepEvents) {
+            stepEvents.addLast(nowMs to steps)
+            val cutoff = nowMs - 600_000L
+            while (stepEvents.isNotEmpty() && stepEvents.first().first < cutoff) {
+                stepEvents.removeFirst()
+            }
+        }
+    }
+
+    fun stepsInLast(windowMs: Long, nowMs: Long = System.currentTimeMillis()): Int {
+        val cutoff = nowMs - windowMs
+        return synchronized(stepEvents) {
+            stepEvents.sumOf { (ts, count) -> if (ts >= cutoff) count else 0 }
+        }
+    }
+
+    fun recordOnWrist(nowMs: Long = System.currentTimeMillis()) {
+        lastOnWristMs = nowMs
     }
 
     fun resetSleepStepCounter() {

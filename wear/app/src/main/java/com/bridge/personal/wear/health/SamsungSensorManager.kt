@@ -72,6 +72,8 @@ class SamsungSensorManager(
     private var workoutSweatType: String = "running"
     private val sleepTrackers = mutableListOf<HealthTracker>()
     private var sleepStartMs: Long = 0L
+    private var sleepSpO2Runnable: Runnable? = null
+    private var silentSpO2Tracker: HealthTracker? = null
     var isAutoSleepSession: Boolean = false
         private set
     var autoSleepDismissedTonight: Boolean = false
@@ -238,6 +240,10 @@ class SamsungSensorManager(
     fun disconnect() {
         stopActiveMeasurement()
         stopWorkoutSweatLoss()
+        sleepSpO2Runnable?.let { mainHandler.removeCallbacks(it) }
+        sleepSpO2Runnable = null
+        runCatching { silentSpO2Tracker?.unsetEventListener() }
+        silentSpO2Tracker = null
         if (_isSleepTracking.value) stopSleepTracking(manual = false)
         runCatching { trackingService?.disconnectService() }
         trackingService = null
@@ -653,9 +659,20 @@ class SamsungSensorManager(
             activeTracker = tracker
             measureStateSetter = SensorMeasureState(true, "Пот", "Пот: 0 мл (нажмите Стоп)", hint, 0, 50)
 
+            var badStatusCount = 0
             tracker.setEventListener(object : HealthTracker.TrackerEventListener {
                 override fun onDataReceived(list: MutableList<DataPoint>) {
                     val dp = list.lastOrNull() ?: return
+                    val status = dp.getValue(ValueKey.SweatLossSet.STATUS)
+                    if (status < 0) {
+                        badStatusCount++
+                        if (badStatusCount >= 10) {
+                            mainHandler.post { stopActiveMeasurement() }
+                            return
+                        }
+                    } else {
+                        badStatusCount = 0
+                    }
                     val ml = dp.getValue(ValueKey.SweatLossSet.SWEAT_LOSS)
                     if (ml >= 0f) {
                         latestSweatMl = ml
@@ -733,19 +750,30 @@ class SamsungSensorManager(
             _isSleepTracking.value = true
 
             var lastHrSaved = 0L
+            var lastHrvSaved = System.currentTimeMillis()
             var lastTempSaved = 0L
             var lastOnWristMs = System.currentTimeMillis()
+            val sleepIbis = mutableListOf<Int>()
 
             if (supported.contains(HealthTrackerType.HEART_RATE_CONTINUOUS)) {
                 trackingService?.getHealthTracker(HealthTrackerType.HEART_RATE_CONTINUOUS)?.let { hrTracker ->
                     hrTracker.setEventListener(object : HealthTracker.TrackerEventListener {
                         override fun onDataReceived(list: MutableList<DataPoint>) {
                             val now = System.currentTimeMillis()
+                            for (p in list) {
+                                p.getValue(ValueKey.HeartRateSet.IBI_LIST)?.let { ibis ->
+                                    sleepIbis.addAll(ibis.filter { it in 300..2000 })
+                                }
+                            }
+                            if (sleepIbis.size > 120) {
+                                sleepIbis.subList(0, sleepIbis.size - 120).clear()
+                            }
                             val dp = list.lastOrNull() ?: return
                             val hr = dp.getValue(ValueKey.HeartRateSet.HEART_RATE)
                             val hrStatus = dp.getValue(ValueKey.HeartRateSet.HEART_RATE_STATUS)
                             if (hrStatus == 1 && hr > 0) {
                                 lastOnWristMs = now
+                                BridgeRepository.recordOnWrist(now)
                             } else if (isAutoSleepSession && now - lastOnWristMs > 15 * 60_000L) {
                                 mainHandler.post { stopSleepTracking(manual = false) }
                                 return
@@ -755,6 +783,18 @@ class SamsungSensorManager(
                                 BridgeRepository.setLatestHeartRate(hr)
                                 queueStore.enqueue(HealthSampleEntity("gw7_sleep_hr_$now", "heart_rate", hr.toDouble(), now, now))
                                 onSamplesQueued()
+                            }
+                            if (now - lastHrvSaved >= 3_600_000L && sleepIbis.size >= 8) {
+                                var sumSq = 0.0
+                                for (i in 1 until sleepIbis.size) {
+                                    val diff = (sleepIbis[i] - sleepIbis[i - 1]).toDouble()
+                                    sumSq += diff * diff
+                                }
+                                val rmssd = sqrt(sumSq / (sleepIbis.size - 1))
+                                queueStore.enqueue(HealthSampleEntity("gw7_sleep_hrv_$now", "hrv", rmssd, now, now))
+                                onSamplesQueued()
+                                sleepIbis.clear()
+                                lastHrvSaved = now
                             }
                         }
                         override fun onFlushCompleted() = Unit
@@ -789,7 +829,55 @@ class SamsungSensorManager(
                 "Сон",
                 if (auto) "Авто-сон включён" else "Ночной трекер сна включён"
             )
+            scheduleNextNightSpO2()
         }
+    }
+
+    private fun scheduleNextNightSpO2() {
+        sleepSpO2Runnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable {
+            if (_isSleepTracking.value) {
+                runSilentNightSpO2()
+                scheduleNextNightSpO2()
+            }
+        }
+        sleepSpO2Runnable = r
+        mainHandler.postDelayed(r, 5_400_000L)
+    }
+
+    private fun runSilentNightSpO2() {
+        if (!_isSleepTracking.value || _measureState.value.isMeasuring) return
+        val supported = trackingService?.trackingCapability?.supportHealthTrackerTypes ?: emptyList()
+        if (!supported.contains(HealthTrackerType.SPO2_ON_DEMAND)) return
+        val tracker = trackingService?.getHealthTracker(HealthTrackerType.SPO2_ON_DEMAND) ?: return
+        silentSpO2Tracker = tracker
+        val timeout = Runnable {
+            runCatching { tracker.unsetEventListener() }
+            if (silentSpO2Tracker === tracker) silentSpO2Tracker = null
+        }
+        mainHandler.postDelayed(timeout, 30_000L)
+        tracker.setEventListener(object : HealthTracker.TrackerEventListener {
+            override fun onDataReceived(list: MutableList<DataPoint>) {
+                val dp = list.lastOrNull() ?: return
+                val status = dp.getValue(ValueKey.SpO2Set.STATUS)
+                val spo2 = dp.getValue(ValueKey.SpO2Set.SPO2)
+                if (status == 2 && spo2 > 0) {
+                    mainHandler.removeCallbacks(timeout)
+                    runCatching { tracker.unsetEventListener() }
+                    if (silentSpO2Tracker === tracker) silentSpO2Tracker = null
+                    val ts = System.currentTimeMillis()
+                    BridgeRepository.setLatestSpO2(spo2)
+                    queueStore.enqueue(HealthSampleEntity("gw7_sleep_spo2_$ts", "spo2", spo2.toDouble(), ts, ts))
+                    onSamplesQueued()
+                }
+            }
+            override fun onFlushCompleted() = Unit
+            override fun onError(error: HealthTracker.TrackerError) {
+                mainHandler.removeCallbacks(timeout)
+                runCatching { tracker.unsetEventListener() }
+                if (silentSpO2Tracker === tracker) silentSpO2Tracker = null
+            }
+        })
     }
 
     fun stopSleepTracking(manual: Boolean = true) {
@@ -797,6 +885,10 @@ class SamsungSensorManager(
             autoSleepDismissedTonight = true
         }
         isAutoSleepSession = false
+        sleepSpO2Runnable?.let { mainHandler.removeCallbacks(it) }
+        sleepSpO2Runnable = null
+        runCatching { silentSpO2Tracker?.unsetEventListener() }
+        silentSpO2Tracker = null
         sleepTrackers.forEach { runCatching { it.unsetEventListener() } }
         sleepTrackers.clear()
         val endMs = System.currentTimeMillis()
