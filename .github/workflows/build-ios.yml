@@ -8,6 +8,10 @@ on:
       - '.github/workflows/build-ios.yml'
   workflow_dispatch:
 
+concurrency:
+  group: build-ios
+  cancel-in-progress: true
+
 jobs:
   build-ios:
     runs-on: macos-latest

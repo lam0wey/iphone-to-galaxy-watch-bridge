@@ -52,6 +52,22 @@ struct ContentView: View {
                 .padding(.horizontal, 18)
                 .padding(.bottom, 8)
         }
+        .overlay(alignment: .top) {
+            if bridge.isFindingIphone {
+                Button {
+                    bridge.stopFindIphoneAlert()
+                } label: {
+                    Label("Остановить сигнал поиска iPhone", systemImage: "speaker.slash.fill")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 12)
+                        .background(Color.red, in: Capsule())
+                        .shadow(color: .red.opacity(0.45), radius: 10, y: 4)
+                }
+                .padding(.top, 12)
+            }
+        }
     }
 
     private var floatingGlassTabBar: some View {

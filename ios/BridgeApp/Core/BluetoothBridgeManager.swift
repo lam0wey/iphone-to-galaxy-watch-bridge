@@ -1,4 +1,5 @@
 import AudioToolbox
+import AVFoundation
 import Combine
 import CoreBluetooth
 import Foundation
@@ -59,6 +60,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     @Published private(set) var watchSensorProgress: Int = 0
     @Published private(set) var watchSleepTracking: Bool = false
     @Published var watchEcoMode: Bool = UserDefaults.standard.bool(forKey: "bridge_watch_eco_mode")
+    @Published private(set) var isFindingIphone: Bool = false
 
     let healthKit = HealthKitManager()
 
@@ -76,6 +78,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     private var notifiedLowBattery = false
     private var lastHighHrAlertDate: Date?
     private var findSoundTimer: Timer?
+    private var findAudioPlayer: AVAudioPlayer?
     private var cancellables = Set<AnyCancellable>()
     private var pendingWifiTransferIds: Set<String> = []
     private var tempPhotoURLs: [String: URL] = [:]
@@ -99,6 +102,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
         UIDevice.current.isBatteryMonitoringEnabled = true
         loadAlarms()
         loadMuteRules()
+        UNUserNotificationCenter.current().delegate = self
         requestLocalNotificationPermission()
 
         healthKit.objectWillChange
@@ -773,10 +777,30 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     }
 
     private func startFindIphoneAlert() {
+        isFindingIphone = true
         findSoundTimer?.invalidate()
-        AudioServicesPlayAlertSound(SystemSoundID(1005))
-        findSoundTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { _ in
+        findAudioPlayer?.stop()
+
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default, options: [])
+            try session.setActive(true)
+            let player = try AVAudioPlayer(data: makeSonarPingWavData())
+            player.numberOfLoops = -1
+            player.volume = 1.0
+            player.prepareToPlay()
+            player.play()
+            findAudioPlayer = player
+        } catch {
             AudioServicesPlayAlertSound(SystemSoundID(1005))
+        }
+
+        AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+        findSoundTimer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { [weak self] _ in
+            AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+            if self?.findAudioPlayer?.isPlaying != true {
+                AudioServicesPlayAlertSound(SystemSoundID(1005))
+            }
         }
         postLocalNotification(title: "Поиск iPhone", body: "Сигнал запущен с Galaxy Watch 7.")
     }
@@ -784,6 +808,56 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     func stopFindIphoneAlert() {
         findSoundTimer?.invalidate()
         findSoundTimer = nil
+        findAudioPlayer?.stop()
+        findAudioPlayer = nil
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        isFindingIphone = false
+    }
+
+    private func makeSonarPingWavData() -> Data {
+        let sampleRate = 44100
+        let totalSamples = sampleRate // 1.0s loop
+        var pcm = [Int16](repeating: 0, count: totalSamples)
+        for i in 0..<totalSamples {
+            let t = Double(i) / Double(sampleRate)
+            var env = 0.0
+            var freq = 1320.0
+            if t < 0.18 {
+                freq = 1320.0
+                env = min(t / 0.015, 1.0) * max(1.0 - (t / 0.18), 0.0)
+            } else if t >= 0.24 && t < 0.50 {
+                let dt = t - 0.24
+                freq = 1760.0
+                env = min(dt / 0.015, 1.0) * max(1.0 - (dt / 0.26), 0.0)
+            }
+            let sample = sin(2.0 * Double.pi * freq * t) * env * 0.9
+            pcm[i] = Int16(max(min(sample, 1.0), -1.0) * Double(Int16.max))
+        }
+        let dataSize = UInt32(totalSamples * 2)
+        var wav = Data(capacity: 44 + Int(dataSize))
+        wav.append(contentsOf: Array("RIFF".utf8))
+        var chunkSize = (36 + dataSize).littleEndian
+        wav.append(Data(bytes: &chunkSize, count: 4))
+        wav.append(contentsOf: Array("WAVEfmt ".utf8))
+        var subchunk1: UInt32 = UInt32(16).littleEndian
+        var audioFormat: UInt16 = UInt16(1).littleEndian
+        var numChannels: UInt16 = UInt16(1).littleEndian
+        var srLE: UInt32 = UInt32(sampleRate).littleEndian
+        var byteRate: UInt32 = UInt32(sampleRate * 2).littleEndian
+        var blockAlign: UInt16 = UInt16(2).littleEndian
+        var bitsPerSample: UInt16 = UInt16(16).littleEndian
+        wav.append(Data(bytes: &subchunk1, count: 4))
+        wav.append(Data(bytes: &audioFormat, count: 2))
+        wav.append(Data(bytes: &numChannels, count: 2))
+        wav.append(Data(bytes: &srLE, count: 4))
+        wav.append(Data(bytes: &byteRate, count: 4))
+        wav.append(Data(bytes: &blockAlign, count: 2))
+        wav.append(Data(bytes: &bitsPerSample, count: 2))
+        wav.append(contentsOf: Array("data".utf8))
+        var dataLE = dataSize.littleEndian
+        wav.append(Data(bytes: &dataLE, count: 4))
+        pcm.withUnsafeBytes { wav.append(contentsOf: $0) }
+        return wav
     }
 
     private func requestLocalNotificationPermission() {
@@ -818,6 +892,16 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
         } else {
             DispatchQueue.main.async(execute: append)
         }
+    }
+}
+
+extension BluetoothBridgeManager: UNUserNotificationCenterDelegate {
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound])
     }
 }
 

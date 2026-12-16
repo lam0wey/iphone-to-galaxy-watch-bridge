@@ -33,6 +33,7 @@
 	<array>
 		<string>bluetooth-central</string>
 		<string>bluetooth-peripheral</string>
+		<string>audio</string>
 	</array>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Bluetooth нужен для связи с Galaxy Watch 7, синхронизации здоровья и передачи фото без интернета.</string>
