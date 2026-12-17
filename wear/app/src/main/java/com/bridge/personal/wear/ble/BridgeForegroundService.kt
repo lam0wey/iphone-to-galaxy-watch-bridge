@@ -1,6 +1,7 @@
 package com.bridge.personal.wear.ble
 
 import android.annotation.SuppressLint
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -36,6 +37,8 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelUuid
+import android.os.PowerManager
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.VibratorManager
 import android.util.Log
@@ -73,6 +76,7 @@ class BridgeForegroundService : Service() {
 
         const val ACTION_DISMISS_ANCS = "com.bridge.personal.wear.DISMISS_ANCS"
         const val ACTION_POSITIVE_ANCS = "com.bridge.personal.wear.POSITIVE_ANCS"
+        const val ACTION_AUTOMATION_WAKE = "com.bridge.personal.wear.AUTOMATION_WAKE"
         const val EXTRA_ANCS_UID = "ancs_uid"
 
         @Volatile
@@ -111,6 +115,7 @@ class BridgeForegroundService : Service() {
 
     private var findWatchRingtone: Ringtone? = null
     private var ancsRetryCount = 0
+    private var ancsDisconnectRetries = 0
     private var isAutoWorkout = false
     private var lastSedentaryAlertMs = 0L
     private var disconnectedSinceMs = System.currentTimeMillis()
@@ -162,6 +167,20 @@ class BridgeForegroundService : Service() {
         override fun run() {
             evaluateSmartAutomations()
             mainHandler.postDelayed(this, 120_000L)
+        }
+    }
+    private val automationWakeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != ACTION_AUTOMATION_WAKE) return
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "BridgeWatch:Automation")
+            runCatching { wl.acquire(8_000L) }
+            try {
+                evaluateSmartAutomations()
+            } finally {
+                scheduleNextAutomationAlarm()
+                if (wl.isHeld) runCatching { wl.release() }
+            }
         }
     }
 
@@ -268,6 +287,12 @@ class BridgeForegroundService : Service() {
 
         registerReceiver(bondStateReceiver, IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED))
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val wakeFilter = IntentFilter(ACTION_AUTOMATION_WAKE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(automationWakeReceiver, wakeFilter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(automationWakeReceiver, wakeFilter)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -288,6 +313,7 @@ class BridgeForegroundService : Service() {
         startBridgeServerAndAdvertising()
         mainHandler.removeCallbacks(smartAutomationRunnable)
         mainHandler.postDelayed(smartAutomationRunnable, 5_000L)
+        scheduleNextAutomationAlarm()
         return START_STICKY
     }
 
@@ -298,9 +324,11 @@ class BridgeForegroundService : Service() {
         mainHandler.removeCallbacks(l2capKeepAliveRunnable)
         mainHandler.removeCallbacks(smartAutomationRunnable)
         cancelPendingAncsConnect()
+        cancelAutomationAlarm()
         mainHandler.removeCallbacks(gattOpTimeoutRunnable)
         try { unregisterReceiver(bondStateReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(batteryReceiver) } catch (_: Exception) {}
+        try { unregisterReceiver(automationWakeReceiver) } catch (_: Exception) {}
         stopFindWatch()
         stopAdvertising()
         healthManager.stopPassiveMonitoring()
@@ -328,10 +356,11 @@ class BridgeForegroundService : Service() {
         amsClient.sendCommand(command)
     }
 
-    fun sendL2capPacket(type: Byte, payload: ByteArray): Boolean {
-        val sent = l2capServer?.send(type, payload) ?: false
-        if (sent) lastL2capTxMs = System.currentTimeMillis()
-        return sent
+    fun sendL2capPacket(type: Byte, payload: ByteArray, onWriteSuccess: () -> Unit = {}): Boolean {
+        return l2capServer?.send(type, payload) {
+            lastL2capTxMs = System.currentTimeMillis()
+            onWriteSuccess()
+        } ?: false
     }
 
     fun sendFindIphone(start: Boolean) {
@@ -368,16 +397,49 @@ class BridgeForegroundService : Service() {
     }
 
     fun logWaterFromWatch(deltaMl: Int = 250, requestTileUpdate: Boolean = true) {
-        WatchTileStore.incrementLocalWater(this, deltaMl)
+        WatchTileStore.enqueuePendingWater(this, deltaMl)
         if (requestTileUpdate) {
             WatchTileStore.requestAllTileUpdates(this)
         }
-        val json = JSONObject()
-            .put("deltaMl", deltaMl)
-            .put("timestampMs", System.currentTimeMillis())
-            .toString()
-        sendL2capPacket(PacketType.WATER_LOG, json.toByteArray(Charsets.UTF_8))
+        flushPendingWaterQueue()
         triggerShortVibration(longArrayOf(0, 40))
+    }
+
+    private fun flushPendingWaterQueue() {
+        val events = WatchTileStore.getPendingWaterEvents(this)
+        for (ev in events) {
+            val id = ev.optString("id")
+            val bytes = ev.toString().toByteArray(Charsets.UTF_8)
+            sendL2capPacket(PacketType.WATER_LOG, bytes) {
+                if (id.isNotBlank()) {
+                    WatchTileStore.removePendingWaterEvent(this, id)
+                }
+            }
+        }
+    }
+
+    private fun automationWakePendingIntent(): PendingIntent {
+        val intent = Intent(ACTION_AUTOMATION_WAKE).setPackage(packageName)
+        return PendingIntent.getBroadcast(
+            this,
+            2002,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+    }
+
+    private fun scheduleNextAutomationAlarm() {
+        val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val intervalMs = if (isQuietModeActive() || samsungSensorManager.ecoModeEnabled) 15 * 60_000L else 5 * 60_000L
+        val triggerAt = SystemClock.elapsedRealtime() + intervalMs
+        runCatching {
+            am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, automationWakePendingIntent())
+        }
+    }
+
+    private fun cancelAutomationAlarm() {
+        val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        runCatching { am.cancel(automationWakePendingIntent()) }
     }
 
     private fun isLowBattery(): Boolean = lastReportedBatteryPct in 1..14 && !isWatchCharging()
@@ -457,6 +519,7 @@ class BridgeForegroundService : Service() {
             val maxRestHr = if (isNight) 85 else 75
             if (idleMs >= requiredIdleMs && now - lastAutoSleepProbeMs >= 15 * 60_000L) {
                 lastAutoSleepProbeMs = now
+                lastPeriodicHrMs = now
                 samsungSensorManager.probeOnWristAndRest { onWrist, hrBpm ->
                     if (!onWrist) return@probeOnWristAndRest
                     val ts = System.currentTimeMillis()
@@ -565,6 +628,7 @@ class BridgeForegroundService : Service() {
                 onClientConnected = {
                     sendWatchBatteryStatus()
                     flushHealthQueue()
+                    flushPendingWaterQueue()
                     sendDiscoveredApps()
                     samsungSensorManager.pushCurrentStatus()
                     mainHandler.removeCallbacks(l2capKeepAliveRunnable)
@@ -573,6 +637,10 @@ class BridgeForegroundService : Service() {
                 },
                 onClientDisconnected = {
                     mainHandler.removeCallbacks(l2capKeepAliveRunnable)
+                },
+                isAllowedRemoteDevice = { remote ->
+                    val active = connectedIphone
+                    active == null || remote?.address == active.address
                 }
             ).also { it.start() }
         }
@@ -591,7 +659,7 @@ class BridgeForegroundService : Service() {
             val psmChar = BluetoothGattCharacteristic(
                 BridgeUuids.L2CAP_PSM_CHAR,
                 BluetoothGattCharacteristic.PROPERTY_READ or BluetoothGattCharacteristic.PROPERTY_NOTIFY,
-                BluetoothGattCharacteristic.PERMISSION_READ
+                BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED
             ).apply {
                 addDescriptor(
                     BluetoothGattDescriptor(
@@ -603,7 +671,7 @@ class BridgeForegroundService : Service() {
             val controlChar = BluetoothGattCharacteristic(
                 BridgeUuids.CONTROL_CHAR,
                 BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_NOTIFY,
-                BluetoothGattCharacteristic.PERMISSION_WRITE
+                BluetoothGattCharacteristic.PERMISSION_WRITE_ENCRYPTED
             ).apply {
                 addDescriptor(
                     BluetoothGattDescriptor(
@@ -781,6 +849,7 @@ class BridgeForegroundService : Service() {
                     stopAdvertising()
                     connectedIphone = device
                     ancsRetryCount = 0
+                    ancsDisconnectRetries = 0
                     l2capServer?.closeActiveClient()
                     closeClientGatt()
                     BridgeRepository.setConnectionState(ConnectionState.CONNECTED, device.name ?: "iPhone")
@@ -910,6 +979,7 @@ class BridgeForegroundService : Service() {
     private val gattClientCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
+                ancsDisconnectRetries = 0
                 mainHandler.postDelayed({
                     if (clientGatt === gatt) {
                         gatt.discoverServices()
@@ -926,6 +996,14 @@ class BridgeForegroundService : Service() {
                         clientGatt = null
                     }
                     runCatching { gatt.close() }
+                    val activeIphone = connectedIphone
+                    if (activeIphone != null && ancsDisconnectRetries < 4) {
+                        val delays = longArrayOf(2_000L, 5_000L, 10_000L, 30_000L)
+                        val delay = delays[ancsDisconnectRetries.coerceAtMost(delays.lastIndex)]
+                        ancsDisconnectRetries++
+                        Log.w(TAG, "ANCS client disconnected, scheduling retry #$ancsDisconnectRetries in ${delay}ms")
+                        scheduleAncsConnect(activeIphone, delayMs = delay)
+                    }
                 }
             }
         }

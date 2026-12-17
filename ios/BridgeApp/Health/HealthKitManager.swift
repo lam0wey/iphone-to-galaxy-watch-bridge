@@ -291,6 +291,7 @@ final class HealthKitManager: ObservableObject {
     }
 
     func ingestBatch(_ samples: [IncomingHealthSample], ackHandler: @escaping ([String]) -> Void) {
+        let ackIds = samples.map(\.syncId)
         bufferQueue.async {
             for s in samples {
                 self.localSamples[s.syncId] = s
@@ -303,11 +304,9 @@ final class HealthKitManager: ObservableObject {
                 self.todaySummary = local
                 self.extended = ext
                 self.analytics = snap
+                ackHandler(ackIds)
             }
         }
-
-        // Always ACK watch so its SQLite queue drains cleanly
-        ackHandler(samples.map(\.syncId))
 
         guard isAuthorized else { return }
 
@@ -483,7 +482,19 @@ final class HealthKitManager: ObservableObject {
         "bridge_water_\(waterDateFormatter.string(from: Date()))"
     }
 
-    func addWater(deltaMl: Int) {
+    func addWater(deltaMl: Int, eventId: String? = nil) {
+        if let eventId, !eventId.isEmpty {
+            let seenKey = "bridge_water_seen_ids"
+            var seen = UserDefaults.standard.stringArray(forKey: seenKey) ?? []
+            if seen.contains(eventId) {
+                return
+            }
+            seen.append(eventId)
+            if seen.count > 100 {
+                seen.removeFirst(seen.count - 100)
+            }
+            UserDefaults.standard.set(seen, forKey: seenKey)
+        }
         let key = Self.waterDayKey()
         let current = UserDefaults.standard.integer(forKey: key)
         let updated = max(0, current + deltaMl)
@@ -498,7 +509,8 @@ final class HealthKitManager: ObservableObject {
         calories: Int,
         distance: Int,
         ext: ExtendedHealthMetrics,
-        snap: HealthAnalyticsSnapshot
+        snap: HealthAnalyticsSnapshot,
+        ppgResp: PpgRespRecord?
     ) -> DailyHealthSummary {
         let waterMl = UserDefaults.standard.integer(forKey: Self.waterDayKey())
         let savedBaseWater = UserDefaults.standard.integer(forKey: "bridge_water_base_goal_ml")
@@ -520,7 +532,7 @@ final class HealthKitManager: ObservableObject {
             }
             return TileVitalItem(id: v.id, inRange: v.isInRange, position: pos)
         }
-        if let rpm = latestPpgResp?.respiratoryRateBpm, rpm > 0 {
+        if let rpm = ppgResp?.respiratoryRateBpm, rpm > 0 {
             let respOk = (12...20).contains(rpm)
             let respPos = respOk ? 0.50 : (rpm > 20 ? 0.82 : 0.18)
             vitalsItems.append(TileVitalItem(id: "v_resp", inRange: respOk, position: respPos))
@@ -549,8 +561,8 @@ final class HealthKitManager: ObservableObject {
     }
 
     func refreshTodaySummary(completion: ((DailyHealthSummary) -> Void)?) {
-        let (local, ext, snap) = bufferQueue.sync {
-            (computeLocalSummaryLocked(), computeExtendedMetricsLocked(), computeAnalyticsLocked())
+        let (local, ext, snap, ppg) = bufferQueue.sync {
+            (computeLocalSummaryLocked(), computeExtendedMetricsLocked(), computeAnalyticsLocked(), localPpg)
         }
         guard isAuthorized else {
             let enriched = buildEnrichedSummary(
@@ -558,7 +570,8 @@ final class HealthKitManager: ObservableObject {
                 calories: local.activeCalories,
                 distance: local.distanceMeters,
                 ext: ext,
-                snap: snap
+                snap: snap,
+                ppgResp: ppg
             )
             DispatchQueue.main.async {
                 self.todaySummary = enriched
@@ -601,7 +614,8 @@ final class HealthKitManager: ObservableObject {
                 calories: max(cals, local.activeCalories),
                 distance: max(dist, local.distanceMeters),
                 ext: ext,
-                snap: snap
+                snap: snap,
+                ppgResp: ppg
             )
             self.todaySummary = summary
             completion?(summary)

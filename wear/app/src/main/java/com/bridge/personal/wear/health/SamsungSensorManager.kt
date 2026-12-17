@@ -1019,35 +1019,35 @@ class SamsungSensorManager(
                 onResult(false, 0)
                 return@ensureConnected
             }
-            var finished = false
+            val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+            val deliverResult: (Boolean, Int) -> Unit = { onWrist, hr ->
+                mainHandler.post { onResult(onWrist, hr) }
+            }
             val timeoutRunnable = Runnable {
-                if (!finished) {
-                    finished = true
+                if (finished.compareAndSet(false, true)) {
                     runCatching { tracker.unsetEventListener() }
-                    onResult(false, 0)
+                    deliverResult(false, 0)
                 }
             }
             mainHandler.postDelayed(timeoutRunnable, 6_000L)
             tracker.setEventListener(object : HealthTracker.TrackerEventListener {
                 override fun onDataReceived(list: MutableList<DataPoint>) {
-                    if (finished) return
+                    if (finished.get()) return
                     val dp = list.lastOrNull() ?: return
                     val status = dp.getValue(ValueKey.HeartRateSet.HEART_RATE_STATUS)
                     val hr = dp.getValue(ValueKey.HeartRateSet.HEART_RATE)
-                    if (status == 1 && hr > 0) {
-                        finished = true
+                    if (status == 1 && hr > 0 && finished.compareAndSet(false, true)) {
                         mainHandler.removeCallbacks(timeoutRunnable)
                         runCatching { tracker.unsetEventListener() }
-                        onResult(true, hr)
+                        deliverResult(true, hr)
                     }
                 }
                 override fun onFlushCompleted() = Unit
                 override fun onError(error: HealthTracker.TrackerError) {
-                    if (!finished) {
-                        finished = true
+                    if (finished.compareAndSet(false, true)) {
                         mainHandler.removeCallbacks(timeoutRunnable)
                         runCatching { tracker.unsetEventListener() }
-                        onResult(false, 0)
+                        deliverResult(false, 0)
                     }
                 }
             })

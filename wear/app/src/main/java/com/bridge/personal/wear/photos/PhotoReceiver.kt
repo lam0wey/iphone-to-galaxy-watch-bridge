@@ -30,6 +30,29 @@ class PhotoReceiver(
 ) {
     companion object {
         private const val TAG = "PhotoReceiver"
+        const val MAX_FILE_BYTES = 100L * 1024L * 1024L
+        const val MIN_FREE_MARGIN_BYTES = 5L * 1024L * 1024L
+
+        fun isValidChunkBounds(offset: Long, dataLen: Int, totalBytes: Long): Boolean {
+            return offset >= 0L && dataLen >= 0 && totalBytes in 1L..MAX_FILE_BYTES && (offset + dataLen) <= totalBytes
+        }
+
+        fun isPrivateLocalHttpUrl(rawUrl: String): Boolean {
+            val uri = runCatching { java.net.URI(rawUrl.trim()) }.getOrNull() ?: return false
+            if (!uri.scheme.equals("http", ignoreCase = true)) return false
+            val host = uri.host ?: return false
+            val parts = host.split('.')
+            if (parts.size != 4) return false
+            val octets = parts.map { it.toIntOrNull() ?: return false }
+            if (octets.any { it !in 0..255 }) return false
+            return when (octets[0]) {
+                10 -> true
+                192 -> octets[1] == 168
+                172 -> octets[1] in 16..31
+                169 -> octets[1] == 254
+                else -> false
+            }
+        }
     }
 
     private data class ActiveTransfer(
@@ -68,6 +91,12 @@ class PhotoReceiver(
         val sizeBytes = json.getLong("sizeBytes")
         val sha256 = json.getString("sha256").lowercase()
 
+        if (sizeBytes !in 1L..MAX_FILE_BYTES || photosDir.usableSpace < sizeBytes + MIN_FREE_MARGIN_BYTES) {
+            Log.w(TAG, "Rejected photo meta: invalid size ($sizeBytes) or low storage")
+            sendAck(transferId, 0, "error")
+            return
+        }
+
         val finalFile = uniqueFile(rawName)
         val partFile = File(photosDir, "$transferId.part")
         val existingLen = if (partFile.exists()) partFile.length() else 0L
@@ -101,6 +130,10 @@ class PhotoReceiver(
         val dataLen = payload.size - 24
 
         val transfer = synchronized(transfers) { transfers[transferId] } ?: return
+        if (!isValidChunkBounds(offset, dataLen, transfer.totalBytes)) {
+            Log.w(TAG, "Rejected invalid photo chunk: offset=$offset len=$dataLen total=${transfer.totalBytes}")
+            return
+        }
         RandomAccessFile(transfer.partFile, "rw").use { raf ->
             raf.seek(offset)
             raf.write(payload, 24, dataLen)
@@ -125,6 +158,10 @@ class PhotoReceiver(
     fun handleWifiTransferInfo(payload: ByteArray) {
         val json = JSONObject(String(payload, Charsets.UTF_8))
         val baseUrl = json.getString("url").trimEnd('/')
+        if (!isPrivateLocalHttpUrl(baseUrl)) {
+            Log.w(TAG, "Rejected non-local Wi-Fi transfer URL: $baseUrl")
+            return
+        }
         val token = json.getString("token")
         val files: JSONArray = json.getJSONArray("files")
 
@@ -136,6 +173,12 @@ class PhotoReceiver(
                 val mimeType = item.optString("mimeType", "image/jpeg")
                 val sizeBytes = item.getLong("sizeBytes")
                 val sha256 = item.getString("sha256").lowercase()
+
+                if (sizeBytes !in 1L..MAX_FILE_BYTES || photosDir.usableSpace < sizeBytes + MIN_FREE_MARGIN_BYTES) {
+                    Log.w(TAG, "Rejected Wi-Fi photo $fileName: size=$sizeBytes")
+                    sendAck(transferId, 0, "error")
+                    continue
+                }
 
                 val finalFile = uniqueFile(fileName)
                 val partFile = File(photosDir, "$transferId.part")
@@ -157,8 +200,9 @@ class PhotoReceiver(
                         partFile.outputStream().use { output ->
                             val buf = ByteArray(64 * 1024)
                             var total = 0L
-                            while (true) {
-                                val n = input.read(buf)
+                            while (total < sizeBytes) {
+                                val toRead = minOf(buf.size.toLong(), sizeBytes - total).toInt()
+                                val n = input.read(buf, 0, toRead)
                                 if (n <= 0) break
                                 output.write(buf, 0, n)
                                 total += n

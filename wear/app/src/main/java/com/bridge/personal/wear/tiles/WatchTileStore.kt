@@ -5,6 +5,10 @@ import androidx.wear.tiles.TileService
 import com.bridge.personal.wear.ble.BridgeRepository
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
 
 data class TileVitalPoint(
     val id: String,
@@ -30,12 +34,18 @@ data class WatchTileSnapshot(
     val waterMl: Int = 0,
     val waterGoalMl: Int = 2200,
     val stepsGoal: Int = 10000,
-    val caloriesGoal: Int = 500
+    val caloriesGoal: Int = 500,
+    val dayKey: String = ""
 )
 
 object WatchTileStore {
     private const val PREFS = "bridge_tile_snapshot"
     private const val KEY_JSON = "latest_summary_json"
+    private const val KEY_PENDING_WATER = "pending_water_events"
+
+    fun currentDayKey(nowMs: Long = System.currentTimeMillis()): String {
+        return SimpleDateFormat("yyyy_MM_dd", Locale.US).format(Date(nowMs))
+    }
 
     fun parseHealthSummaryJson(
         obj: JSONObject,
@@ -75,8 +85,22 @@ object WatchTileStore {
             waterMl = obj.optInt("waterMl", existing.waterMl),
             waterGoalMl = obj.optInt("waterGoalMl", existing.waterGoalMl).coerceAtLeast(500),
             stepsGoal = obj.optInt("stepsGoal", existing.stepsGoal).coerceAtLeast(1000),
-            caloriesGoal = obj.optInt("caloriesGoal", existing.caloriesGoal).coerceAtLeast(100)
+            caloriesGoal = obj.optInt("caloriesGoal", existing.caloriesGoal).coerceAtLeast(100),
+            dayKey = obj.optString("dayKey", existing.dayKey).ifBlank { currentDayKey() }
         )
+    }
+
+    fun applyMidnightResetIfNeeded(snapshot: WatchTileSnapshot, todayKey: String = currentDayKey()): WatchTileSnapshot {
+        if (snapshot.dayKey.isNotBlank() && snapshot.dayKey != todayKey) {
+            return snapshot.copy(
+                totalSteps = 0,
+                activeCalories = 0,
+                distanceMeters = 0,
+                waterMl = 0,
+                dayKey = todayKey
+            )
+        }
+        return if (snapshot.dayKey.isBlank()) snapshot.copy(dayKey = todayKey) else snapshot
     }
 
     fun saveFromHealthSummaryJson(context: Context, obj: JSONObject): WatchTileSnapshot {
@@ -89,19 +113,56 @@ object WatchTileStore {
 
     fun load(context: Context): WatchTileSnapshot {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val base = loadRawSnapshot(prefs)
+        val raw = loadRawSnapshot(prefs)
+        val base = applyMidnightResetIfNeeded(raw)
+        if (base != raw) {
+            prefs.edit().putString(KEY_JSON, toJson(base).toString()).apply()
+        }
         val localHr = BridgeRepository.latestHeartRate.value
         return if (localHr > 0) base.copy(latestHrBpm = localHr) else base
     }
 
     fun incrementLocalWater(context: Context, deltaMl: Int) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val current = loadRawSnapshot(prefs)
+        val current = applyMidnightResetIfNeeded(loadRawSnapshot(prefs))
         val updated = current.copy(
             waterMl = (current.waterMl + deltaMl).coerceAtLeast(0),
             updatedAtMs = System.currentTimeMillis()
         )
         prefs.edit().putString(KEY_JSON, toJson(updated).toString()).apply()
+    }
+
+    @Synchronized
+    fun enqueuePendingWater(context: Context, deltaMl: Int): JSONObject {
+        incrementLocalWater(context, deltaMl)
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val event = JSONObject()
+            .put("id", UUID.randomUUID().toString())
+            .put("deltaMl", deltaMl)
+            .put("timestampMs", System.currentTimeMillis())
+        val arr = runCatching { JSONArray(prefs.getString(KEY_PENDING_WATER, "[]")) }.getOrElse { JSONArray() }
+        arr.put(event)
+        prefs.edit().putString(KEY_PENDING_WATER, arr.toString()).apply()
+        return event
+    }
+
+    @Synchronized
+    fun getPendingWaterEvents(context: Context): List<JSONObject> {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val arr = runCatching { JSONArray(prefs.getString(KEY_PENDING_WATER, "[]")) }.getOrElse { JSONArray() }
+        return List(arr.length()) { i -> arr.optJSONObject(i) }.filterNotNull()
+    }
+
+    @Synchronized
+    fun removePendingWaterEvent(context: Context, id: String) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val arr = runCatching { JSONArray(prefs.getString(KEY_PENDING_WATER, "[]")) }.getOrElse { JSONArray() }
+        val next = JSONArray()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            if (obj.optString("id") != id) next.put(obj)
+        }
+        prefs.edit().putString(KEY_PENDING_WATER, next.toString()).apply()
     }
 
     fun requestAllTileUpdates(context: Context) {
@@ -136,6 +197,7 @@ object WatchTileStore {
         put("waterGoalMl", s.waterGoalMl)
         put("stepsGoal", s.stepsGoal)
         put("caloriesGoal", s.caloriesGoal)
+        put("dayKey", s.dayKey.ifBlank { currentDayKey() })
         val arr = JSONArray()
         s.vitalsItems.forEach { v ->
             arr.put(

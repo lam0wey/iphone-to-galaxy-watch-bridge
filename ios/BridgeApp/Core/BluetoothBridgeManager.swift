@@ -853,7 +853,9 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
         case .waterLog:
             if let obj = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any] {
                 let delta = obj["deltaMl"] as? Int ?? 250
-                healthKit.addWater(deltaMl: delta)
+                let eventId = obj["id"] as? String
+                healthKit.addWater(deltaMl: delta, eventId: eventId)
+                syncHealthSummaryToWatch()
                 log("Logged +\(delta) ml water from Watch")
             }
         case .deviceStatus:

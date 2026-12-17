@@ -2,6 +2,7 @@ package com.bridge.personal.wear.ble
 
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothServerSocket
 import android.bluetooth.BluetoothSocket
 import android.util.Log
@@ -17,7 +18,8 @@ class L2capBridgeServer(
     private val adapter: BluetoothAdapter,
     private val onFrameReceived: (BridgeFrame) -> Unit,
     private val onClientConnected: () -> Unit,
-    private val onClientDisconnected: () -> Unit
+    private val onClientDisconnected: () -> Unit,
+    private val isAllowedRemoteDevice: (BluetoothDevice?) -> Boolean = { true }
 ) {
     companion object {
         private const val TAG = "L2capBridgeServer"
@@ -30,6 +32,7 @@ class L2capBridgeServer(
     private val acceptExecutor = Executors.newSingleThreadExecutor()
     private val readExecutor = Executors.newSingleThreadExecutor()
     private val writeExecutor = Executors.newSingleThreadExecutor()
+    private val dispatchExecutor = Executors.newSingleThreadExecutor()
 
     @Volatile
     var psm: Int = 0
@@ -56,6 +59,11 @@ class L2capBridgeServer(
                 }
                 try {
                     val socket = currentServer.accept() ?: continue
+                    if (!isAllowedRemoteDevice(socket.remoteDevice)) {
+                        Log.w(TAG, "Rejected unauthorized L2CAP peer: ${socket.remoteDevice?.address}")
+                        runCatching { socket.close() }
+                        continue
+                    }
                     Log.i(TAG, "L2CAP client connected")
                     closeActiveClient()
                     activeSocket = socket
@@ -63,8 +71,8 @@ class L2capBridgeServer(
                     readExecutor.execute {
                         try {
                             readLoop(socket)
-                        } catch (e: IOException) {
-                            if (running) Log.w(TAG, "L2CAP read error: ${e.message}")
+                        } catch (t: Throwable) {
+                            if (running) Log.w(TAG, "L2CAP read error: ${t.message}")
                         } finally {
                             try { socket.close() } catch (_: Exception) {}
                             if (activeSocket === socket) {
@@ -113,14 +121,20 @@ class L2capBridgeServer(
         return psm
     }
 
-    fun send(type: Byte, payload: ByteArray): Boolean {
+    fun send(type: Byte, payload: ByteArray, onWriteSuccess: () -> Unit = {}): Boolean {
         val socket = activeSocket ?: return false
         return try {
             writeExecutor.execute {
                 try {
                     L2capFraming.writeFrame(socket.outputStream, type, payload)
+                    onWriteSuccess()
                 } catch (e: IOException) {
                     Log.w(TAG, "L2CAP write error: ${e.message}")
+                    runCatching { socket.close() }
+                    if (activeSocket === socket) {
+                        activeSocket = null
+                        onClientDisconnected()
+                    }
                 }
             }
             true
@@ -145,13 +159,20 @@ class L2capBridgeServer(
         acceptExecutor.shutdownNow()
         readExecutor.shutdownNow()
         writeExecutor.shutdownNow()
+        dispatchExecutor.shutdownNow()
     }
 
     private fun readLoop(socket: BluetoothSocket) {
         val input = socket.inputStream
         while (running && socket.isConnected) {
             val frame = L2capFraming.readFrame(input)
-            onFrameReceived(frame)
+            dispatchExecutor.execute {
+                try {
+                    onFrameReceived(frame)
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Frame handler error (type=${frame.type}): ${t.message}", t)
+                }
+            }
         }
     }
 }

@@ -68,4 +68,20 @@ class WatchTileStoreTest {
         assertEquals(0, snap.energyScore)
         assertTrue(snap.vitalsItems.isEmpty())
     }
+
+    @Test
+    fun applyMidnightResetIfNeeded_resetsDailyCountersOnNewDay() {
+        val yesterday = WatchTileSnapshot(
+            totalSteps = 8500,
+            activeCalories = 420,
+            distanceMeters = 6200,
+            waterMl = 1750,
+            dayKey = "2026_12_16"
+        )
+        val reset = WatchTileStore.applyMidnightResetIfNeeded(yesterday, todayKey = "2026_12_17")
+        assertEquals(0, reset.totalSteps)
+        assertEquals(0, reset.activeCalories)
+        assertEquals(0, reset.waterMl)
+        assertEquals("2026_12_17", reset.dayKey)
+    }
 }
