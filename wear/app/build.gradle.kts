@@ -58,4 +58,6 @@ dependencies {
 
     // Samsung Health Sensor SDK v1.4.1 (Developer Mode BioActive sensors)
     implementation(files("libs/samsung-health-sensor-api-1.4.1.aar"))
+
+    testImplementation("junit:junit:4.13.2")
 }

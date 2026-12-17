@@ -17,6 +17,7 @@ import android.bluetooth.BluetoothGattServerCallback
 import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.AdvertiseCallback
 import android.bluetooth.le.AdvertiseData
 import android.bluetooth.le.AdvertiseSettings
@@ -117,6 +118,16 @@ class BridgeForegroundService : Service() {
     private var lastHealthFlushMs = 0L
     private var lastAutoSleepProbeMs = 0L
     private var lastPeriodicHrMs = 0L
+    private var pendingAncsConnectRunnable: Runnable? = null
+    private val gattOpTimeoutRunnable: Runnable = Runnable {
+        synchronized(gattLock) {
+            if (gattBusy) {
+                Log.w(TAG, "GATT op timed out, advancing queue")
+                gattBusy = false
+            }
+        }
+        processNextGattOp()
+    }
     private val advertisingWatchdog = object : Runnable {
         override fun run() {
             if (connectedIphone == null && activeInstance != null) {
@@ -285,6 +296,8 @@ class BridgeForegroundService : Service() {
         mainHandler.removeCallbacks(advertisingWatchdog)
         mainHandler.removeCallbacks(l2capKeepAliveRunnable)
         mainHandler.removeCallbacks(smartAutomationRunnable)
+        cancelPendingAncsConnect()
+        mainHandler.removeCallbacks(gattOpTimeoutRunnable)
         try { unregisterReceiver(bondStateReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(batteryReceiver) } catch (_: Exception) {}
         stopFindWatch()
@@ -293,7 +306,7 @@ class BridgeForegroundService : Service() {
         samsungSensorManager.disconnect()
         l2capServer?.stop()
         hidRemote?.stop()
-        clientGatt?.close()
+        closeClientGatt()
         gattServer?.close()
         BridgeRepository.setConnectionState(ConnectionState.STOPPED)
         super.onDestroy()
@@ -551,6 +564,7 @@ class BridgeForegroundService : Service() {
                     samsungSensorManager.pushCurrentStatus()
                     mainHandler.removeCallbacks(l2capKeepAliveRunnable)
                     mainHandler.postDelayed(l2capKeepAliveRunnable, 25_000)
+                    mainHandler.post { scheduleAncsConnect(connectedIphone, delayMs = 500L) }
                 },
                 onClientDisconnected = {
                     mainHandler.removeCallbacks(l2capKeepAliveRunnable)
@@ -753,29 +767,40 @@ class BridgeForegroundService : Service() {
 
     private val gattServerCallback = object : BluetoothGattServerCallback() {
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
-            if (newState == BluetoothProfile.STATE_CONNECTED) {
-                mainHandler.removeCallbacks(antiLostRunnable)
-                mainHandler.removeCallbacks(advertisingWatchdog)
-                connectedIphone = device
-                ancsRetryCount = 0
-                l2capServer?.closeActiveClient()
-                BridgeRepository.setConnectionState(ConnectionState.CONNECTED, device.name ?: "iPhone")
-                updateServiceNotification("Connected: ${device.name ?: "iPhone"}")
-                connectToIphoneAncs(device)
-            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                disconnectedSinceMs = System.currentTimeMillis()
-                connectedIphone = null
-                l2capServer?.closeActiveClient()
-                clientGatt?.close()
-                clientGatt = null
-                synchronized(gattLock) {
-                    gattQueue.clear()
-                    gattBusy = false
+            mainHandler.post {
+                if (newState == BluetoothProfile.STATE_CONNECTED) {
+                    mainHandler.removeCallbacks(antiLostRunnable)
+                    mainHandler.removeCallbacks(advertisingWatchdog)
+                    stopAdvertising()
+                    connectedIphone = device
+                    ancsRetryCount = 0
+                    l2capServer?.closeActiveClient()
+                    closeClientGatt()
+                    BridgeRepository.setConnectionState(ConnectionState.CONNECTED, device.name ?: "iPhone")
+                    updateServiceNotification("Connected: ${device.name ?: "iPhone"}")
+                    scheduleAncsConnect(device, delayMs = 3_500L)
+                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    val stillConnected = runCatching {
+                        bluetoothManager.getConnectionState(device, BluetoothProfile.GATT_SERVER) == BluetoothProfile.STATE_CONNECTED
+                    }.getOrDefault(false)
+                    if (BleReconnectPolicy.shouldIgnoreDisconnect(connectedIphone?.address, device.address, stillConnected)) {
+                        Log.i(TAG, "Ignoring stale GATT disconnect for ${device.address}")
+                        return@post
+                    }
+                    disconnectedSinceMs = System.currentTimeMillis()
+                    connectedIphone = null
+                    cancelPendingAncsConnect()
+                    l2capServer?.closeActiveClient()
+                    closeClientGatt()
+                    synchronized(gattLock) {
+                        gattQueue.clear()
+                        gattBusy = false
+                    }
+                    BridgeRepository.setConnectionState(ConnectionState.ADVERTISING)
+                    updateServiceNotification("Waiting for iPhone...")
+                    restartAdvertising()
+                    mainHandler.postDelayed(antiLostRunnable, 4000)
                 }
-                BridgeRepository.setConnectionState(ConnectionState.ADVERTISING)
-                updateServiceNotification("Waiting for iPhone...")
-                restartAdvertising()
-                mainHandler.postDelayed(antiLostRunnable, 4000)
             }
         }
 
@@ -786,12 +811,21 @@ class BridgeForegroundService : Service() {
             characteristic: BluetoothGattCharacteristic
         ) {
             val psm = l2capServer?.psm ?: 0
-            val value = when (characteristic.uuid) {
+            val fullValue = when (characteristic.uuid) {
                 BridgeUuids.DEVICE_INFO_CHAR -> "GW7-Bridge-0.4.0".toByteArray()
                 BridgeUuids.L2CAP_PSM_CHAR -> ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN).putShort(psm.toShort()).array()
                 else -> ByteArray(0)
             }
-            gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value)
+            if (offset > fullValue.size) {
+                gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_INVALID_OFFSET, offset, null)
+            } else {
+                val slice = fullValue.copyOfRange(offset, fullValue.size)
+                gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, slice)
+            }
+        }
+
+        override fun onExecuteWrite(device: BluetoothDevice, requestId: Int, execute: Boolean) {
+            gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
         }
 
         override fun onCharacteristicWriteRequest(
@@ -830,21 +864,61 @@ class BridgeForegroundService : Service() {
         }
     }
 
+    private fun cancelPendingAncsConnect() {
+        pendingAncsConnectRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingAncsConnectRunnable = null
+    }
+
+    private fun scheduleAncsConnect(device: BluetoothDevice?, delayMs: Long) {
+        cancelPendingAncsConnect()
+        if (device == null) return
+        val r = Runnable {
+            pendingAncsConnectRunnable = null
+            if (connectedIphone?.address == device.address && clientGatt == null) {
+                connectToIphoneAncs(device)
+            }
+        }
+        pendingAncsConnectRunnable = r
+        mainHandler.postDelayed(r, delayMs)
+    }
+
+    private fun closeClientGatt() {
+        mainHandler.removeCallbacks(gattOpTimeoutRunnable)
+        val old = clientGatt ?: return
+        clientGatt = null
+        runCatching { old.disconnect() }
+        runCatching { old.close() }
+    }
+
     private fun connectToIphoneAncs(device: BluetoothDevice) {
-        clientGatt?.close()
+        if (connectedIphone?.address != device.address) return
+        closeClientGatt()
+        synchronized(gattLock) {
+            gattQueue.clear()
+            gattBusy = false
+        }
         clientGatt = device.connectGatt(this, false, gattClientCallback, BluetoothDevice.TRANSPORT_LE)
     }
 
     private val gattClientCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
-                if (!gatt.requestMtu(512)) {
-                    gatt.discoverServices()
-                }
+                mainHandler.postDelayed({
+                    if (clientGatt === gatt) {
+                        gatt.discoverServices()
+                    }
+                }, 300L)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                mainHandler.removeCallbacks(gattOpTimeoutRunnable)
                 synchronized(gattLock) {
                     gattQueue.clear()
                     gattBusy = false
+                }
+                mainHandler.post {
+                    if (clientGatt === gatt) {
+                        clientGatt = null
+                    }
+                    runCatching { gatt.close() }
                 }
             }
         }
@@ -879,6 +953,7 @@ class BridgeForegroundService : Service() {
         }
 
         override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+            mainHandler.removeCallbacks(gattOpTimeoutRunnable)
             synchronized(gattLock) { gattBusy = false }
             if (status != BluetoothGatt.GATT_SUCCESS && ancsRetryCount < 3) {
                 ancsRetryCount++
@@ -890,6 +965,7 @@ class BridgeForegroundService : Service() {
         }
 
         override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
+            mainHandler.removeCallbacks(gattOpTimeoutRunnable)
             synchronized(gattLock) { gattBusy = false }
             processNextGattOp()
         }
@@ -942,10 +1018,10 @@ class BridgeForegroundService : Service() {
             gattBusy = true
         }
 
-        when (op) {
+        val dispatched: Boolean = when (op) {
             is GattOp.WriteChar -> {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    gatt.writeCharacteristic(op.char, op.data, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
+                    gatt.writeCharacteristic(op.char, op.data, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothStatusCodes.SUCCESS
                 } else {
                     @Suppress("DEPRECATION")
                     op.char.value = op.data
@@ -962,7 +1038,7 @@ class BridgeForegroundService : Service() {
                     return
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    gatt.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+                    gatt.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothStatusCodes.SUCCESS
                 } else {
                     @Suppress("DEPRECATION")
                     cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
@@ -970,6 +1046,13 @@ class BridgeForegroundService : Service() {
                     gatt.writeDescriptor(cccd)
                 }
             }
+        }
+        if (dispatched) {
+            mainHandler.removeCallbacks(gattOpTimeoutRunnable)
+            mainHandler.postDelayed(gattOpTimeoutRunnable, 5_000L)
+        } else {
+            synchronized(gattLock) { gattBusy = false }
+            mainHandler.postDelayed({ processNextGattOp() }, 300L)
         }
     }
 

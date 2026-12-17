@@ -87,6 +87,12 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     private var l2capRetryWorkItem: DispatchWorkItem?
     private var bleRecycleCount = 0
     private var isRecyclingBleLink = false
+    private var directConnectFallbackWorkItem: DispatchWorkItem?
+    private var reconnectWorkItem: DispatchWorkItem?
+    private var handshakeWatchdogWorkItem: DispatchWorkItem?
+    private var lastConnectedAt: Date?
+    private var consecutiveQuickDrops = 0
+    private var didRetryFullServiceDiscovery = false
 
     private let restoreIdentifier = "com.bridge.personal.ios.central"
     private let alarmsDefaultsKey = "bridge_saved_alarms_v1"
@@ -170,40 +176,67 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
             log("Bluetooth not powered on")
             return
         }
-        if let current = connectedPeripheral, current.state == .connected {
-            status = .connected
-            current.delegate = self
-            current.discoverServices([BridgeUuids.bridgeService])
-            log("Re-discovering services on connected Watch...")
-            return
+        reconnectWorkItem?.cancel()
+        reconnectWorkItem = nil
+
+        let connectOptions: [String: Any] = [
+            CBConnectPeripheralOptionNotifyOnConnectionKey: true,
+            CBConnectPeripheralOptionNotifyOnDisconnectionKey: true
+        ]
+
+        if let current = connectedPeripheral {
+            if current.state == .connected {
+                status = .connected
+                current.delegate = self
+                if !l2capReady && !isOpeningL2cap {
+                    if psmCharacteristic != nil {
+                        scheduleL2capPsmRead(after: 0.4)
+                        scheduleHandshakeWatchdog(for: current)
+                    } else {
+                        current.discoverServices([BridgeUuids.bridgeService])
+                        scheduleHandshakeWatchdog(for: current)
+                        log("Re-discovering services on connected Watch...")
+                    }
+                }
+                return
+            }
+            if current.state == .connecting {
+                status = .connecting
+                log("Already connecting to Watch...")
+                if directConnectFallbackWorkItem == nil {
+                    scheduleDirectConnectFallback(for: current, after: 8.0)
+                }
+                return
+            }
         }
+
+        centralManager.stopScan()
+
         let alreadyConnected = centralManager.retrieveConnectedPeripherals(withServices: [BridgeUuids.bridgeService])
         if let existing = alreadyConnected.first {
             connectedPeripheral = existing
             watchName = existing.name ?? "Galaxy Watch 7"
             existing.delegate = self
             status = .connecting
-            centralManager.connect(existing, options: [
-                CBConnectPeripheralOptionNotifyOnConnectionKey: true,
-                CBConnectPeripheralOptionNotifyOnDisconnectionKey: true
-            ])
+            centralManager.connect(existing, options: connectOptions)
+            scheduleDirectConnectFallback(for: existing, after: 8.0)
             log("Connecting to already-connected Watch...")
             return
         }
+
         if let uuidStr = UserDefaults.standard.string(forKey: lastWatchUuidKey),
            let savedUuid = UUID(uuidString: uuidStr),
            let known = centralManager.retrievePeripherals(withIdentifiers: [savedUuid]).first {
             connectedPeripheral = known
             known.delegate = self
             status = .connecting
-            centralManager.connect(known, options: [
-                CBConnectPeripheralOptionNotifyOnConnectionKey: true,
-                CBConnectPeripheralOptionNotifyOnDisconnectionKey: true
-            ])
+            centralManager.connect(known, options: connectOptions)
+            scheduleDirectConnectFallback(for: known, after: 8.0)
             log("Reconnecting to saved Watch UUID...")
-        } else {
-            status = .scanning
+            return
         }
+
+        status = .scanning
         centralManager.scanForPeripherals(
             withServices: [BridgeUuids.bridgeService],
             options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
@@ -213,10 +246,14 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
 
     func resetConnection() {
         centralManager.stopScan()
+        cancelConnectionTimers()
         cancelPendingL2capRetry()
         isOpeningL2cap = false
         bleRecycleCount = 0
         isRecyclingBleLink = false
+        consecutiveQuickDrops = 0
+        didRetryFullServiceDiscovery = false
+        lastConnectedAt = nil
         if let p = connectedPeripheral {
             centralManager.cancelPeripheralConnection(p)
         }
@@ -557,6 +594,64 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
         l2capWriteQueue.async { [weak self] in
             self?.activeOutputStream = nil
         }
+    }
+
+    private func cancelConnectionTimers() {
+        directConnectFallbackWorkItem?.cancel()
+        directConnectFallbackWorkItem = nil
+        reconnectWorkItem?.cancel()
+        reconnectWorkItem = nil
+        handshakeWatchdogWorkItem?.cancel()
+        handshakeWatchdogWorkItem = nil
+    }
+
+    private func scheduleDirectConnectFallback(for peripheral: CBPeripheral, after delay: TimeInterval = 8.0) {
+        directConnectFallbackWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self, weak peripheral] in
+            guard let self,
+                  let peripheral,
+                  self.connectedPeripheral === peripheral,
+                  peripheral.state != .connected,
+                  !self.l2capReady else {
+                return
+            }
+            self.log("Direct reconnect timed out — falling back to BLE scan...")
+            self.centralManager.cancelPeripheralConnection(peripheral)
+            self.connectedPeripheral = nil
+            self.status = .scanning
+            self.centralManager.scanForPeripherals(
+                withServices: [BridgeUuids.bridgeService],
+                options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
+            )
+        }
+        directConnectFallbackWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    private func scheduleHandshakeWatchdog(for peripheral: CBPeripheral) {
+        handshakeWatchdogWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self, weak peripheral] in
+            guard let self,
+                  let peripheral,
+                  self.connectedPeripheral === peripheral,
+                  peripheral.state == .connected,
+                  !self.l2capReady else {
+                return
+            }
+            self.log("GATT/L2CAP handshake stalled (services=\(peripheral.services?.count ?? 0), psmChar=\(self.psmCharacteristic != nil), opening=\(self.isOpeningL2cap))")
+            if !self.didRetryFullServiceDiscovery {
+                self.didRetryFullServiceDiscovery = true
+                peripheral.discoverServices(nil)
+                self.scheduleHandshakeWatchdog(for: peripheral)
+            } else if self.bleRecycleCount < 3 {
+                self.bleRecycleCount += 1
+                self.isRecyclingBleLink = true
+                self.log("Handshake watchdog — recycling BLE link (\(self.bleRecycleCount)/3)...")
+                self.centralManager.cancelPeripheralConnection(peripheral)
+            }
+        }
+        handshakeWatchdogWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8.0, execute: item)
     }
 
     private func cancelPendingL2capRetry() {
@@ -972,6 +1067,11 @@ extension BluetoothBridgeManager: CBCentralManagerDelegate {
         advertisementData: [String: Any],
         rssi RSSI: NSNumber
     ) {
+        if let current = connectedPeripheral,
+           (current.state == .connected || current.state == .connecting) {
+            central.stopScan()
+            return
+        }
         central.stopScan()
         connectedPeripheral = peripheral
         watchName = peripheral.name ?? "Galaxy Watch 7"
@@ -981,61 +1081,110 @@ extension BluetoothBridgeManager: CBCentralManagerDelegate {
             CBConnectPeripheralOptionNotifyOnConnectionKey: true,
             CBConnectPeripheralOptionNotifyOnDisconnectionKey: true
         ])
+        scheduleDirectConnectFallback(for: peripheral, after: 10.0)
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         status = .connected
+        cancelConnectionTimers()
         cancelPendingL2capRetry()
         isOpeningL2cap = false
         l2capRetryCount = 0
+        didRetryFullServiceDiscovery = false
+        lastConnectedAt = Date()
         UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: lastWatchUuidKey)
         watchName = peripheral.name ?? "Galaxy Watch 7"
         log("Connected to \(watchName ?? "Watch")")
         peripheral.discoverServices([BridgeUuids.bridgeService])
+        scheduleHandshakeWatchdog(for: peripheral)
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        let wasL2capReady = l2capReady
+        let sessionDuration = lastConnectedAt.map { Date().timeIntervalSince($0) } ?? 0
+        cancelConnectionTimers()
         cancelPendingL2capRetry()
         isOpeningL2cap = false
+        didRetryFullServiceDiscovery = false
         controlCharacteristic = nil
         psmCharacteristic = nil
         closeL2capChannel()
         status = .connecting
         log("Disconnected from Watch (\(error?.localizedDescription ?? "clean"))")
+
+        let delay: TimeInterval
+        if isRecyclingBleLink {
+            isRecyclingBleLink = false
+            delay = 1.5
+        } else if wasL2capReady && sessionDuration >= 25.0 {
+            consecutiveQuickDrops = 0
+            delay = 1.0
+        } else {
+            consecutiveQuickDrops += 1
+            delay = min(1.5 * pow(1.8, Double(consecutiveQuickDrops - 1)), 10.0)
+        }
+
         let options: [String: Any] = [
             CBConnectPeripheralOptionNotifyOnConnectionKey: true,
             CBConnectPeripheralOptionNotifyOnDisconnectionKey: true
         ]
-        if isRecyclingBleLink {
-            isRecyclingBleLink = false
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self, weak peripheral] in
-                guard let self,
-                      let peripheral,
-                      self.connectedPeripheral === peripheral,
-                      peripheral.state == .disconnected else {
-                    return
-                }
-                self.centralManager.connect(peripheral, options: options)
+        let item = DispatchWorkItem { [weak self, weak peripheral] in
+            guard let self else { return }
+            if self.consecutiveQuickDrops >= 3 {
+                self.consecutiveQuickDrops = 0
+                self.connectedPeripheral = nil
+                self.status = .scanning
+                self.log("Repeated quick drops — scanning fresh...")
+                self.centralManager.scanForPeripherals(
+                    withServices: [BridgeUuids.bridgeService],
+                    options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
+                )
+                return
             }
-        } else {
-            central.connect(peripheral, options: options)
+            guard let peripheral,
+                  self.connectedPeripheral === peripheral,
+                  peripheral.state == .disconnected else {
+                return
+            }
+            self.centralManager.connect(peripheral, options: options)
+            self.scheduleDirectConnectFallback(for: peripheral, after: 8.0)
         }
+        reconnectWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
     }
 }
 
 extension BluetoothBridgeManager: CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
-        guard error == nil, let services = peripheral.services else { return }
-        for service in services where service.uuid == BridgeUuids.bridgeService {
-            peripheral.discoverCharacteristics(
-                [BridgeUuids.deviceInfoChar, BridgeUuids.controlChar, BridgeUuids.l2capPsmChar],
-                for: service
-            )
+        if let error {
+            log("Service discovery failed: \(error.localizedDescription)")
+            return
         }
+        guard let services = peripheral.services,
+              let bridgeService = services.first(where: { $0.uuid == BridgeUuids.bridgeService }) else {
+            log("Bridge service missing in GATT cache — retrying full discovery...")
+            if !didRetryFullServiceDiscovery {
+                didRetryFullServiceDiscovery = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak peripheral] in
+                    if peripheral?.state == .connected {
+                        peripheral?.discoverServices(nil)
+                    }
+                }
+            }
+            return
+        }
+        peripheral.discoverCharacteristics(
+            [BridgeUuids.deviceInfoChar, BridgeUuids.controlChar, BridgeUuids.l2capPsmChar],
+            for: bridgeService
+        )
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
-        guard error == nil, let chars = service.characteristics else { return }
+        if let error {
+            log("Characteristic discovery failed: \(error.localizedDescription)")
+            return
+        }
+        guard let chars = service.characteristics else { return }
         for char in chars {
             switch char.uuid {
             case BridgeUuids.deviceInfoChar:
@@ -1046,7 +1195,7 @@ extension BluetoothBridgeManager: CBPeripheralDelegate {
             case BridgeUuids.l2capPsmChar:
                 psmCharacteristic = char
                 if !l2capReady && !isOpeningL2cap {
-                    scheduleL2capPsmRead(after: 0.8)
+                    scheduleL2capPsmRead(after: 0.6)
                 }
             default:
                 break
@@ -1055,7 +1204,11 @@ extension BluetoothBridgeManager: CBPeripheralDelegate {
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard error == nil, let data = characteristic.value else { return }
+        if let error {
+            log("GATT read failed (\(characteristic.uuid.uuidString.prefix(4))): \(error.localizedDescription)")
+            return
+        }
+        guard let data = characteristic.value else { return }
         if characteristic.uuid == BridgeUuids.deviceInfoChar {
             deviceInfoText = String(decoding: data, as: UTF8.self)
         } else if characteristic.uuid == BridgeUuids.l2capPsmChar, data.count >= 2 {
@@ -1091,8 +1244,11 @@ extension BluetoothBridgeManager: CBPeripheralDelegate {
             }
             return
         }
+        handshakeWatchdogWorkItem?.cancel()
+        handshakeWatchdogWorkItem = nil
         l2capRetryCount = 0
         bleRecycleCount = 0
+        consecutiveQuickDrops = 0
         isRecyclingBleLink = false
         closeL2capChannel()
         l2capChannel = channel
