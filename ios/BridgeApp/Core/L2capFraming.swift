@@ -32,6 +32,9 @@ enum BridgePacketType: UInt8 {
 
     case deviceControl = 0x50
     case deviceStatus = 0x51
+
+    case backupSync = 0x60
+    case backupRequest = 0x61
 }
 
 struct BridgeFrame {

@@ -45,6 +45,10 @@
 	<string>Локальная сеть используется для быстрой передачи оригиналов фото на часы без интернета.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Доступ к фотоплёнке нужен для чтения оригинальных имён файлов и сортировки фото по названию при отправке на часы.</string>
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

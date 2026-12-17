@@ -38,6 +38,9 @@ object PacketType {
 
     const val DEVICE_CONTROL: Byte = 0x50
     const val DEVICE_STATUS: Byte = 0x51
+
+    const val BACKUP_SYNC: Byte = 0x60
+    const val BACKUP_REQUEST: Byte = 0x61
 }
 
 data class BridgeFrame(

@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ControlTabView: View {
     @ObservedObject var bridge: BluetoothBridgeManager
@@ -9,6 +10,9 @@ struct ControlTabView: View {
     @State private var newMuteBundleId = ""
     @State private var muteSearchQuery = ""
     @State private var showLogs = false
+    @State private var showBackupImporter = false
+    @State private var exportBackupURL: URL?
+    @State private var showShareSheet = false
 
     private let weekdays: [(title: String, bit: Int)] = [
         ("Пн", 1 << 1),
@@ -40,6 +44,7 @@ struct ControlTabView: View {
                 VStack(spacing: 16) {
                     ecoModeCard
                     backgroundKeepAliveCard
+                    backupCard
                     alarmsCard
                     muteCard
                     diagnosticsCard
@@ -50,6 +55,23 @@ struct ControlTabView: View {
             }
             .scrollContentBackground(.hidden)
             .navigationTitle("Управление")
+            .fileImporter(
+                isPresented: $showBackupImporter,
+                allowedContentTypes: [.json]
+            ) { result in
+                if case .success(let url) = result {
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    if let data = try? Data(contentsOf: url) {
+                        bridge.importBackupJsonData(data, source: "Файлы")
+                    }
+                }
+            }
+            .sheet(isPresented: $showShareSheet) {
+                if let url = exportBackupURL {
+                    ActivityShareSheet(items: [url])
+                }
+            }
         }
     }
 
@@ -87,6 +109,76 @@ struct ControlTabView: View {
 
             Text("Удерживает L2CAP-связь при блокировке экрана для фоновой выгрузки телеметрии, обновления плиток часов и мгновенного Поиска iPhone. Не мешает музыке и звонкам.")
                 .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(16)
+        .liquidGlass(cornerRadius: 22)
+    }
+
+    private var backupCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Резервная копия и защита", systemImage: "externaldrive.fill.badge.checkmark")
+                .font(.headline)
+                .foregroundStyle(.cyan)
+
+            HStack(spacing: 10) {
+                Button {
+                    bridge.sendBackupToWatch(manual: true)
+                } label: {
+                    Label("На часы", systemImage: "applewatch")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.cyan)
+                .disabled(!bridge.l2capReady)
+
+                Button {
+                    bridge.requestBackupFromWatch()
+                } label: {
+                    Label("С часов", systemImage: "arrow.down.circle")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.bordered)
+                .disabled(!bridge.l2capReady)
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    if let url = bridge.writeExportBackupTempFile() {
+                        exportBackupURL = url
+                        showShareSheet = true
+                    }
+                } label: {
+                    Label("Экспорт JSON", systemImage: "square.and.arrow.up")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.bordered)
+
+                Button {
+                    showBackupImporter = true
+                } label: {
+                    Label("Импорт JSON", systemImage: "square.and.arrow.down")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.bordered)
+            }
+
+            if !bridge.lastBackupStatusText.isEmpty {
+                Text(bridge.lastBackupStatusText)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.cyan)
+            }
+
+            Text("База здоровья хранится в папке «Файлы → Bridge Personal» и автоматически копируется на Galaxy Watch 7 раз в сутки для автовосстановления после переустановки.")
+                .font(.caption2)
                 .foregroundStyle(.secondary)
         }
         .padding(16)
@@ -312,4 +404,12 @@ struct ControlTabView: View {
             $0.name.localizedCaseInsensitiveContains(q) || $0.id.localizedCaseInsensitiveContains(q)
         }
     }
+}
+
+private struct ActivityShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }

@@ -32,6 +32,29 @@ struct SentPhotoRecord: Identifiable {
     let sentAt: Date
 }
 
+struct BridgeBackupBundle: Codable {
+    let version: Int
+    let exportedAtMs: Int64
+    let health: HealthKitManager.HealthStoreBackupPayload
+    let todayWaterMl: Int
+    let waterDayKey: String
+    let profileHeightCm: Int
+    let profileWeightKg: Int
+    let profileAge: Int
+    let profileGender: Int
+    let stepsGoal: Int
+    let caloriesGoal: Int
+    let waterBaseGoalMl: Int
+    let alarms: [BridgeAlarm]
+    let muteAll: Bool
+    let mutedBundleIds: [String]
+    let allowedBundleIds: [String]
+    let discoveredBundleIds: [String]
+    let watchTimeoutMs: Int
+    let watchEcoMode: Bool
+    let backgroundKeepAliveEnabled: Bool
+}
+
 final class BluetoothBridgeManager: NSObject, ObservableObject {
     @Published private(set) var status: BridgeConnectionStatus = .idle
     @Published private(set) var watchName: String?
@@ -62,6 +85,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     @Published var watchEcoMode: Bool = UserDefaults.standard.bool(forKey: "bridge_watch_eco_mode")
     @Published var backgroundKeepAliveEnabled: Bool = UserDefaults.standard.bool(forKey: "bridge_ios_bg_keep_alive")
     @Published private(set) var isFindingIphone: Bool = false
+    @Published var lastBackupStatusText: String = ""
 
     let healthKit = HealthKitManager()
 
@@ -95,6 +119,8 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     private var lastConnectedAt: Date?
     private var consecutiveQuickDrops = 0
     private var didRetryFullServiceDiscovery = false
+    private var didRequestAutoRestore = false
+    private let lastWatchBackupMsKey = "bridge_last_watch_backup_ms"
 
     private let restoreIdentifier = "com.bridge.personal.ios.central"
     private let alarmsDefaultsKey = "bridge_saved_alarms_v1"
@@ -488,6 +514,134 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     func sendRemoteSensorCommand(_ sensor: String) {
         sendJsonFrame(type: .remoteSensorCmd, dict: ["sensor": sensor])
         log("Remote sensor cmd: \(sensor)")
+    }
+
+    // MARK: - Backup & Auto-Restore
+
+    private static func currentWaterDayKey() -> String {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy_MM_dd"
+        return "bridge_water_\(df.string(from: Date()))"
+    }
+
+    func buildBackupBundle() -> BridgeBackupBundle {
+        let ud = UserDefaults.standard
+        return BridgeBackupBundle(
+            version: 1,
+            exportedAtMs: Int64(Date().timeIntervalSince1970 * 1000),
+            health: healthKit.exportHealthBackupPayload(),
+            todayWaterMl: healthKit.todayWaterMl,
+            waterDayKey: Self.currentWaterDayKey(),
+            profileHeightCm: ud.integer(forKey: profileHeightKey),
+            profileWeightKg: ud.integer(forKey: profileWeightKey),
+            profileAge: ud.integer(forKey: profileAgeKey),
+            profileGender: ud.integer(forKey: profileGenderKey),
+            stepsGoal: ud.integer(forKey: "bridge_goal_steps"),
+            caloriesGoal: ud.integer(forKey: "bridge_goal_calories"),
+            waterBaseGoalMl: ud.integer(forKey: "bridge_water_base_goal_ml"),
+            alarms: alarms,
+            muteAll: muteAll,
+            mutedBundleIds: Array(mutedBundleIds),
+            allowedBundleIds: Array(allowedBundleIds),
+            discoveredBundleIds: Array(discoveredBundleIds),
+            watchTimeoutMs: ud.integer(forKey: watchTimeoutDefaultsKey),
+            watchEcoMode: watchEcoMode,
+            backgroundKeepAliveEnabled: backgroundKeepAliveEnabled
+        )
+    }
+
+    func buildBackupJsonData(pretty: Bool = true) -> Data? {
+        let encoder = JSONEncoder()
+        if pretty {
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        }
+        return try? encoder.encode(buildBackupBundle())
+    }
+
+    func writeExportBackupTempFile() -> URL? {
+        guard let data = buildBackupJsonData(pretty: true) else { return nil }
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("BridgeBackup_\(df.string(from: Date())).json")
+        do {
+            try data.write(to: url, options: .atomic)
+            return url
+        } catch {
+            return nil
+        }
+    }
+
+    @discardableResult
+    func importBackupJsonData(_ data: Data, source: String) -> Bool {
+        guard let bundle = try? JSONDecoder().decode(BridgeBackupBundle.self, from: data) else {
+            lastBackupStatusText = "Ошибка чтения бэкапа"
+            log("Failed to decode backup from \(source)")
+            return false
+        }
+        let ud = UserDefaults.standard
+        healthKit.importHealthBackupPayload(bundle.health)
+        if bundle.waterDayKey == Self.currentWaterDayKey() && bundle.todayWaterMl > 0 {
+            healthKit.setTodayWater(ml: bundle.todayWaterMl)
+        }
+        if bundle.profileHeightCm > 0 { ud.set(bundle.profileHeightCm, forKey: profileHeightKey) }
+        if bundle.profileWeightKg > 0 { ud.set(bundle.profileWeightKg, forKey: profileWeightKey) }
+        if bundle.profileAge > 0 { ud.set(bundle.profileAge, forKey: profileAgeKey) }
+        ud.set(bundle.profileGender, forKey: profileGenderKey)
+        if bundle.stepsGoal > 0 { ud.set(bundle.stepsGoal, forKey: "bridge_goal_steps") }
+        if bundle.caloriesGoal > 0 { ud.set(bundle.caloriesGoal, forKey: "bridge_goal_calories") }
+        if bundle.waterBaseGoalMl > 0 { ud.set(bundle.waterBaseGoalMl, forKey: "bridge_water_base_goal_ml") }
+
+        alarms = bundle.alarms
+        saveAndSyncAlarms()
+
+        muteAll = bundle.muteAll
+        mutedBundleIds = Set(bundle.mutedBundleIds)
+        allowedBundleIds = Set(bundle.allowedBundleIds)
+        discoveredBundleIds = Set(bundle.discoveredBundleIds)
+        ud.set(Array(discoveredBundleIds), forKey: discoveredIdsDefaultsKey)
+        saveMuteRules()
+        if l2capReady {
+            syncMuteRulesToWatch()
+            syncSavedUserProfileToWatch()
+            syncHealthSummaryToWatch()
+        }
+        if bundle.watchTimeoutMs >= 5000 {
+            setWatchScreenTimeout(bundle.watchTimeoutMs)
+        }
+        if bundle.watchEcoMode != watchEcoMode {
+            setWatchEcoMode(bundle.watchEcoMode)
+        }
+        if bundle.backgroundKeepAliveEnabled != backgroundKeepAliveEnabled {
+            setBackgroundKeepAlive(bundle.backgroundKeepAliveEnabled)
+        }
+
+        lastBackupStatusText = "Восстановлено из \(source)"
+        log("Restored full backup from \(source)")
+        return true
+    }
+
+    func sendBackupToWatch(manual: Bool = false) {
+        guard l2capReady, let raw = buildBackupJsonData(pretty: false) else {
+            if manual { lastBackupStatusText = "Подключите часы для бэкапа" }
+            return
+        }
+        let compressed = (try? (raw as NSData).compressed(using: .zlib) as Data) ?? raw
+        sendFrame(type: .backupSync, payload: compressed)
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        UserDefaults.standard.set(nowMs, forKey: lastWatchBackupMsKey)
+        let kb = max(compressed.count / 1024, 1)
+        lastBackupStatusText = "Бэкап сохранён на часы (\(kb) КБ)"
+        log("Sent compressed backup to Watch (\(kb) KB)")
+    }
+
+    func requestBackupFromWatch() {
+        guard l2capReady else {
+            lastBackupStatusText = "Подключите часы для восстановления"
+            return
+        }
+        sendFrame(type: .backupRequest, payload: Data())
+        lastBackupStatusText = "Запрос бэкапа с часов..."
+        log("Requested backup from Watch...")
     }
 
     func sendUserProfile(heightCm: Int, weightKg: Int, age: Int, gender: Int) {
@@ -994,6 +1148,11 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
                 )
                 log("Quick reply copied: \(replyText)")
             }
+        case .backupSync:
+            let jsonData = (try? (frame.payload as NSData).decompressed(using: .zlib) as Data) ?? frame.payload
+            DispatchQueue.main.async {
+                self.importBackupJsonData(jsonData, source: "Galaxy Watch 7")
+            }
         default:
             break
         }
@@ -1418,6 +1577,21 @@ extension BluetoothBridgeManager: CBPeripheralDelegate {
         requestWatchStatus()
         syncHealthSummaryToWatch()
         syncSavedUserProfileToWatch()
+
+        if healthKit.isLocalStoreEmpty && alarms.isEmpty && mutedBundleIds.isEmpty && !didRequestAutoRestore {
+            didRequestAutoRestore = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                self?.requestBackupFromWatch()
+            }
+        } else if !healthKit.isLocalStoreEmpty {
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            let lastMs = Int64(UserDefaults.standard.double(forKey: lastWatchBackupMsKey))
+            if nowMs - lastMs >= 86_400_000 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                    self?.sendBackupToWatch(manual: false)
+                }
+            }
+        }
     }
 }
 

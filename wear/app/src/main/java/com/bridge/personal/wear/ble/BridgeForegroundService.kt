@@ -855,6 +855,17 @@ class BridgeForegroundService : Service() {
             PacketType.REMOTE_SENSOR_CMD -> {
                 samsungSensorManager.handleRemoteCommand(frame.payload)
             }
+            PacketType.BACKUP_SYNC -> {
+                if (WatchBackupStore.saveBackup(this, frame.payload)) {
+                    Log.i(TAG, "Saved iOS backup on Watch (${frame.payload.size} bytes)")
+                }
+            }
+            PacketType.BACKUP_REQUEST -> {
+                WatchBackupStore.loadBackup(this)?.let { backup ->
+                    sendL2capPacket(PacketType.BACKUP_SYNC, backup)
+                    Log.i(TAG, "Sent stored backup to iPhone (${backup.size} bytes)")
+                }
+            }
         }
     }
 

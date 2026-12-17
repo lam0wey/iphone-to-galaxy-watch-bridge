@@ -243,8 +243,16 @@ final class HealthKitManager: ObservableObject {
         return dir
     }
 
+    private var documentsDir: URL {
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
     private var bufferURL: URL { appSupportDir.appendingPathComponent("health_pending_buffer.json") }
-    private var localStoreURL: URL { appSupportDir.appendingPathComponent("local_health_store.json") }
+    private var legacyLocalStoreURL: URL { appSupportDir.appendingPathComponent("local_health_store.json") }
+    private var localStoreURL: URL { documentsDir.appendingPathComponent("local_health_store.json") }
+    private var localStoreBackupURL: URL { documentsDir.appendingPathComponent("local_health_store.json.bak") }
 
     init() {
         todayWaterMl = UserDefaults.standard.integer(forKey: Self.waterDayKey())
@@ -781,7 +789,7 @@ final class HealthKitManager: ObservableObject {
         }
     }
 
-    private struct BufferPayload: Codable {
+    struct HealthStoreBackupPayload: Codable {
         let samples: [IncomingHealthSample]
         let workouts: [IncomingWorkoutRecord]
         var latestEcg: EcgRecord?
@@ -793,6 +801,109 @@ final class HealthKitManager: ObservableObject {
         var ppgHistory: [PpgRespRecord]?
         var sweatHistory: [SweatLossRecord]?
     }
+
+    var isLocalStoreEmpty: Bool {
+        bufferQueue.sync {
+            localSamples.isEmpty &&
+            localWorkouts.isEmpty &&
+            localEcgHistory.isEmpty &&
+            localBiaHistory.isEmpty &&
+            localPpgHistory.isEmpty &&
+            localSweatHistory.isEmpty
+        }
+    }
+
+    func setTodayWater(ml: Int) {
+        let key = Self.waterDayKey()
+        let clamped = max(0, ml)
+        UserDefaults.standard.set(clamped, forKey: key)
+        DispatchQueue.main.async {
+            self.todayWaterMl = clamped
+        }
+    }
+
+    func exportHealthBackupPayload() -> HealthStoreBackupPayload {
+        bufferQueue.sync {
+            HealthStoreBackupPayload(
+                samples: Array(localSamples.values),
+                workouts: Array(localWorkouts.values),
+                latestEcg: localEcg,
+                latestBia: localBia,
+                latestPpgResp: localPpgResp,
+                latestSweatLoss: localSweatLoss,
+                ecgHistory: localEcgHistory,
+                biaHistory: localBiaHistory,
+                ppgHistory: localPpgHistory,
+                sweatHistory: localSweatHistory
+            )
+        }
+    }
+
+    func importHealthBackupPayload(_ payload: HealthStoreBackupPayload) {
+        bufferQueue.sync {
+            for s in payload.samples {
+                localSamples[s.syncId] = s
+            }
+            for w in payload.workouts {
+                localWorkouts[w.syncId] = w
+            }
+            if let ecgH = payload.ecgHistory, !ecgH.isEmpty {
+                localEcgHistory = ecgH
+                localEcg = payload.latestEcg ?? ecgH.first
+            } else if let ecg = payload.latestEcg {
+                localEcg = ecg
+                localEcgHistory = [ecg]
+            }
+            if let biaH = payload.biaHistory, !biaH.isEmpty {
+                localBiaHistory = biaH
+                localBia = payload.latestBia ?? biaH.first
+            } else if let bia = payload.latestBia {
+                localBia = bia
+                localBiaHistory = [bia]
+            }
+            if let ppgH = payload.ppgHistory, !ppgH.isEmpty {
+                localPpgHistory = ppgH
+                localPpgResp = payload.latestPpgResp ?? ppgH.first
+            } else if let ppg = payload.latestPpgResp {
+                localPpgResp = ppg
+                localPpgHistory = [ppg]
+            }
+            if let sweatH = payload.sweatHistory, !sweatH.isEmpty {
+                localSweatHistory = sweatH
+                localSweatLoss = payload.latestSweatLoss ?? sweatH.first
+            } else if let sweat = payload.latestSweatLoss {
+                localSweatLoss = sweat
+                localSweatHistory = [sweat]
+            }
+            pruneAndSaveLocalStoreLocked()
+            let local = computeLocalSummaryLocked()
+            let ext = computeExtendedMetricsLocked()
+            let snap = computeAnalyticsLocked()
+            let ecg = localEcg
+            let bia = localBia
+            let ppg = localPpgResp
+            let sweat = localSweatLoss
+            let ecgHist = localEcgHistory
+            let biaHist = localBiaHistory
+            let ppgHist = localPpgHistory
+            let sweatHist = localSweatHistory
+            DispatchQueue.main.async {
+                self.todaySummary = local
+                self.extended = ext
+                self.analytics = snap
+                self.latestEcg = ecg
+                self.latestBia = bia
+                self.latestPpgResp = ppg
+                self.latestSweatLoss = sweat
+                self.ecgHistory = ecgHist
+                self.biaHistory = biaHist
+                self.ppgHistory = ppgHist
+                self.sweatHistory = sweatHist
+            }
+        }
+    }
+
+    private typealias BufferPayload = HealthStoreBackupPayload
 
     private func savePendingBufferLocked() {
         let payload = BufferPayload(samples: pendingSamples, workouts: pendingWorkouts)
@@ -860,8 +971,16 @@ final class HealthKitManager: ObservableObject {
 
     private func loadLocalStore() {
         bufferQueue.sync {
-            guard let data = try? Data(contentsOf: localStoreURL),
-                  let payload = try? JSONDecoder().decode(BufferPayload.self, from: data) else { return }
+            let fm = FileManager.default
+            if !fm.fileExists(atPath: localStoreURL.path),
+               fm.fileExists(atPath: legacyLocalStoreURL.path) {
+                try? fm.copyItem(at: legacyLocalStoreURL, to: localStoreURL)
+            }
+            guard let data = try? Data(contentsOf: localStoreURL) else { return }
+            guard let payload = try? JSONDecoder().decode(BufferPayload.self, from: data) else {
+                try? data.write(to: localStoreBackupURL, options: .atomic)
+                return
+            }
             localSamples = Dictionary(uniqueKeysWithValues: payload.samples.map { ($0.syncId, $0) })
             localWorkouts = Dictionary(uniqueKeysWithValues: payload.workouts.map { ($0.syncId, $0) })
             localEcg = payload.latestEcg
