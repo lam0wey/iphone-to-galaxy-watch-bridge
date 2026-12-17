@@ -16,8 +16,12 @@ class ActivityWaterTileService : TileService() {
 
     override fun onTileRequest(requestParams: RequestBuilders.TileRequest): ListenableFuture<TileBuilders.Tile> {
         if (requestParams.currentState.lastClickableId == BridgeTileHelper.ACTION_ADD_WATER_250) {
-            WatchTileStore.incrementLocalWater(this, 250)
-            BridgeForegroundService.activeInstance?.logWaterFromWatch(250)
+            val svc = BridgeForegroundService.activeInstance
+            if (svc != null) {
+                svc.logWaterFromWatch(250, requestTileUpdate = false)
+            } else {
+                WatchTileStore.incrementLocalWater(this, 250)
+            }
         }
         val snap = WatchTileStore.load(this)
         val waterTapZone = LayoutElementBuilders.Column.Builder()

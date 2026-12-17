@@ -71,6 +71,7 @@ internal object BridgeTileHelper {
 
         return TileBuilders.Tile.Builder()
             .setResourcesVersion(resourcesVersion)
+            .setFreshnessIntervalMillis(900_000L)
             .setTileTimeline(timeline)
             .build()
     }
@@ -95,5 +96,5 @@ internal object BridgeTileHelper {
     }
 
     fun versionFor(snapshot: WatchTileSnapshot): String =
-        "v_${snapshot.updatedAtMs}_${snapshot.waterMl}_${snapshot.latestHrBpm}"
+        "v_${snapshot.updatedAtMs}_${snapshot.totalSteps}_${snapshot.energyScore}_${snapshot.waterMl}_${snapshot.latestHrBpm}"
 }

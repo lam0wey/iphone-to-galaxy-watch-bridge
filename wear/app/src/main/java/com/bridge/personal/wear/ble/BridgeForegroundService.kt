@@ -367,9 +367,11 @@ class BridgeForegroundService : Service() {
         }
     }
 
-    fun logWaterFromWatch(deltaMl: Int = 250) {
+    fun logWaterFromWatch(deltaMl: Int = 250, requestTileUpdate: Boolean = true) {
         WatchTileStore.incrementLocalWater(this, deltaMl)
-        WatchTileStore.requestAllTileUpdates(this)
+        if (requestTileUpdate) {
+            WatchTileStore.requestAllTileUpdates(this)
+        }
         val json = JSONObject()
             .put("deltaMl", deltaMl)
             .put("timestampMs", System.currentTimeMillis())

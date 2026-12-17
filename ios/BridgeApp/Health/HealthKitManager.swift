@@ -510,7 +510,7 @@ final class HealthKitManager: ObservableObject {
         let caloriesGoal = savedCalsGoal > 0 ? savedCalsGoal : 500
         let sleepScore = snap.sleepDays.last?.qualityScore ?? snap.avgSleepQuality
 
-        let vitalsItems: [TileVitalItem] = snap.vitals.enumerated().map { idx, v in
+        var vitalsItems: [TileVitalItem] = snap.vitals.enumerated().map { idx, v in
             let pos: Double
             if v.isInRange {
                 let offsets = [0.46, 0.54, 0.42, 0.58, 0.50]
@@ -519,6 +519,11 @@ final class HealthKitManager: ObservableObject {
                 pos = (idx % 2 == 0) ? 0.82 : 0.18
             }
             return TileVitalItem(id: v.id, inRange: v.isInRange, position: pos)
+        }
+        if let rpm = latestPpgResp?.respiratoryRateBpm, rpm > 0 {
+            let respOk = (12...20).contains(rpm)
+            let respPos = respOk ? 0.50 : (rpm > 20 ? 0.82 : 0.18)
+            vitalsItems.append(TileVitalItem(id: "v_resp", inRange: respOk, position: respPos))
         }
 
         return DailyHealthSummary(

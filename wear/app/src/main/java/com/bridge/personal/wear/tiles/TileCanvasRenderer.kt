@@ -48,16 +48,18 @@ object TileCanvasRenderer {
         }
         canvas.drawText(header, SIZE_PX / 2f, 56f, titlePaint)
 
-        val defaultIds = listOf("hr", "hrv", "resp", "temp", "spo2")
-        val labels = listOf("ЧСС", "HRV", "Дых", "Темп", "SpO2")
-        val items = defaultIds.mapIndexed { idx, id ->
-            snapshot.vitalsItems.getOrNull(idx) ?: TileVitalPoint(id, true, 0.5f)
-        }
+        val slots = listOf(
+            Triple("ЧСС", listOf("v_hr", "hr"), 0),
+            Triple("HRV", listOf("v_hrv", "hrv"), 1),
+            Triple("Дых", listOf("v_resp", "resp"), 2),
+            Triple("Темп", listOf("v_temp", "temp"), 3),
+            Triple("SpO2", listOf("v_spo2", "spo2"), 4)
+        )
 
         val trackW = 42f
         val trackH = 186f
         val gap = 14f
-        val totalW = defaultIds.size * trackW + (defaultIds.size - 1) * gap
+        val totalW = slots.size * trackW + (slots.size - 1) * gap
         val startX = (SIZE_PX - totalW) / 2f
         val topY = 82f
 
@@ -68,12 +70,17 @@ object TileCanvasRenderer {
         }
         val labelPaint = textPaint(15f, TEXT_SECONDARY, bold = false, align = Paint.Align.CENTER)
 
-        items.forEachIndexed { idx, item ->
+        slots.forEach { (label, keys, idx) ->
+            val match = snapshot.vitalsItems.firstOrNull { it.id in keys }
             val left = startX + idx * (trackW + gap)
             val right = left + trackW
             val rect = RectF(left, topY, right, topY + trackH)
 
-            trackPaint.color = if (item.inRange) Color.parseColor("#132033") else Color.parseColor("#2B1912")
+            trackPaint.color = when {
+                match == null -> Color.parseColor("#141821")
+                match.inRange -> Color.parseColor("#132033")
+                else -> Color.parseColor("#2B1912")
+            }
             canvas.drawRoundRect(rect, trackW / 2f, trackW / 2f, trackPaint)
 
             // Normal band (30%..70% of track)
@@ -89,26 +96,34 @@ object TileCanvasRenderer {
             }
             canvas.restore()
 
-            val bubbleColor = if (item.inRange) Color.parseColor("#38BDF8") else Color.parseColor("#FB923C")
-            val cy = topY + trackH * (1f - item.position.coerceIn(0.12f, 0.88f))
+            val pos = match?.position ?: 0.5f
+            val cy = topY + trackH * (1f - pos.coerceIn(0.12f, 0.88f))
             val cx = left + trackW / 2f
 
-            // Subtle glow behind bubble
-            val bubbleGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = RadialGradient(
-                    cx, cy, 24f,
-                    intArrayOf(Color.argb(120, Color.red(bubbleColor), Color.green(bubbleColor), Color.blue(bubbleColor)), Color.TRANSPARENT),
-                    null,
-                    Shader.TileMode.CLAMP
-                )
+            if (match != null) {
+                val bubbleColor = if (match.inRange) Color.parseColor("#38BDF8") else Color.parseColor("#FB923C")
+                val bubbleGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = RadialGradient(
+                        cx, cy, 24f,
+                        intArrayOf(Color.argb(120, Color.red(bubbleColor), Color.green(bubbleColor), Color.blue(bubbleColor)), Color.TRANSPARENT),
+                        null,
+                        Shader.TileMode.CLAMP
+                    )
+                }
+                canvas.drawCircle(cx, cy, 24f, bubbleGlow)
+
+                val bubblePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bubbleColor }
+                canvas.drawCircle(cx, cy, 15f, bubblePaint)
+                drawVitalSymbol(canvas, idx, cx, cy)
+            } else {
+                val dimBubble = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#2A3244")
+                    style = Paint.Style.STROKE
+                    strokeWidth = 2f
+                }
+                canvas.drawCircle(cx, cy, 13f, dimBubble)
             }
-            canvas.drawCircle(cx, cy, 24f, bubbleGlow)
-
-            val bubblePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bubbleColor }
-            canvas.drawCircle(cx, cy, 15f, bubblePaint)
-
-            drawVitalSymbol(canvas, idx, cx, cy)
-            canvas.drawText(labels[idx], cx, topY + trackH + 24f, labelPaint)
+            canvas.drawText(label, cx, topY + trackH + 24f, labelPaint)
         }
 
         return bitmapToRgb565Bytes(bitmap)
@@ -124,16 +139,17 @@ object TileCanvasRenderer {
         // Top Card: Energy / Recovery
         val topRect = RectF(cardLeft, 52f, cardRight, 174f)
         drawGlassCard(canvas, topRect)
-        canvas.drawText("Готовность", cardLeft + 18f, 80f, textPaint(16f, TEXT_SECONDARY, bold = true))
-
-        val energyText = if (snapshot.energyScore > 0) "${snapshot.energyScore}" else "—"
-        canvas.drawText(energyText, cardLeft + 18f, 126f, textPaint(42f, Color.WHITE, bold = true))
+        canvas.drawText("Готовность", cardLeft + 18f, 80f, textPaint(15f, TEXT_SECONDARY, bold = true))
         canvas.drawText(
             snapshot.energyLabel,
             cardRight - 18f,
-            122f,
-            textPaint(16f, Color.parseColor("#4ADE80"), bold = true, align = Paint.Align.RIGHT)
+            80f,
+            textPaint(13.5f, Color.parseColor("#4ADE80"), bold = true, align = Paint.Align.RIGHT)
         )
+
+        val energyText = if (snapshot.energyScore > 0) "${snapshot.energyScore}" else "—"
+        canvas.drawText(energyText, cardLeft + 18f, 126f, textPaint(42f, Color.WHITE, bold = true))
+        canvas.drawText("/ 100", cardLeft + 92f, 124f, textPaint(15f, TEXT_SECONDARY))
 
         drawGradientBarWithMarker(
             canvas = canvas,
@@ -148,7 +164,15 @@ object TileCanvasRenderer {
         // Bottom Card: Sleep
         val botRect = RectF(cardLeft, 190f, cardRight, 312f)
         drawGlassCard(canvas, botRect)
-        canvas.drawText("Сон", cardLeft + 18f, 218f, textPaint(16f, TEXT_SECONDARY, bold = true))
+        canvas.drawText("Сон", cardLeft + 18f, 218f, textPaint(15f, TEXT_SECONDARY, bold = true))
+
+        val scoreText = if (snapshot.sleepScore > 0) "Оценка ${snapshot.sleepScore}" else "Нет сна"
+        canvas.drawText(
+            scoreText,
+            cardRight - 18f,
+            218f,
+            textPaint(13.5f, Color.parseColor("#A78BFA"), bold = true, align = Paint.Align.RIGHT)
+        )
 
         val sleepText = if (snapshot.sleepMinutes > 0) {
             "${snapshot.sleepMinutes / 60}ч ${snapshot.sleepMinutes % 60}м"
@@ -156,14 +180,6 @@ object TileCanvasRenderer {
             "—"
         }
         canvas.drawText(sleepText, cardLeft + 18f, 264f, textPaint(36f, Color.WHITE, bold = true))
-
-        val scoreText = if (snapshot.sleepScore > 0) "Оценка ${snapshot.sleepScore}" else "Нет сна"
-        canvas.drawText(
-            scoreText,
-            cardRight - 18f,
-            260f,
-            textPaint(16f, Color.parseColor("#A78BFA"), bold = true, align = Paint.Align.RIGHT)
-        )
 
         val sleepProgress = if (snapshot.sleepScore > 0) {
             (snapshot.sleepScore / 100f).coerceIn(0f, 1f)
@@ -190,12 +206,12 @@ object TileCanvasRenderer {
         val left = 42f
         val right = SIZE_PX - 42f
 
-        canvas.drawText("КАРДИО • VO2 MAX", SIZE_PX / 2f, 64f, textPaint(15f, Color.parseColor("#4ADE80"), bold = true, align = Paint.Align.CENTER))
+        canvas.drawText("КАРДИО • VO2 MAX", SIZE_PX / 2f, 58f, textPaint(15f, Color.parseColor("#4ADE80"), bold = true, align = Paint.Align.CENTER))
+        canvas.drawText(snapshot.vo2MaxLevel, SIZE_PX / 2f, 80f, textPaint(14f, Color.parseColor("#38BDF8"), bold = true, align = Paint.Align.CENTER))
 
         val vo2Text = if (snapshot.vo2Max > 0) String.format(Locale.US, "%.1f", snapshot.vo2Max) else "—"
-        canvas.drawText(vo2Text, left, 126f, textPaint(50f, Color.WHITE, bold = true))
-        canvas.drawText("мл/кг/мин", left + 124f, 124f, textPaint(16f, TEXT_SECONDARY))
-        canvas.drawText(snapshot.vo2MaxLevel, right, 102f, textPaint(17f, Color.parseColor("#38BDF8"), bold = true, align = Paint.Align.RIGHT))
+        canvas.drawText(vo2Text, left, 128f, textPaint(46f, Color.WHITE, bold = true))
+        canvas.drawText("мл/кг/мин", left + 116f, 126f, textPaint(15f, TEXT_SECONDARY))
 
         // 5-segment VO2max bar
         val segColors = intArrayOf(
