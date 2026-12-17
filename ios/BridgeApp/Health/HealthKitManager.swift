@@ -562,7 +562,7 @@ final class HealthKitManager: ObservableObject {
 
     func refreshTodaySummary(completion: ((DailyHealthSummary) -> Void)?) {
         let (local, ext, snap, ppg) = bufferQueue.sync {
-            (computeLocalSummaryLocked(), computeExtendedMetricsLocked(), computeAnalyticsLocked(), localPpg)
+            (computeLocalSummaryLocked(), computeExtendedMetricsLocked(), computeAnalyticsLocked(), localPpgResp)
         }
         guard isAuthorized else {
             let enriched = buildEnrichedSummary(
