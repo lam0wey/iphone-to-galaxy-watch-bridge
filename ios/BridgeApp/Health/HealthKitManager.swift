@@ -19,11 +19,31 @@ struct IncomingWorkoutRecord: Codable {
     let distance: Double
 }
 
+struct TileVitalItem: Codable {
+    let id: String
+    let inRange: Bool
+    let position: Double
+}
+
 struct DailyHealthSummary: Codable {
     let totalSteps: Int
     let activeCalories: Int
     let distanceMeters: Int
     let updatedAtMs: Int64
+    var energyScore: Int = 0
+    var energyLabel: String = "Нет данных"
+    var sleepMinutes: Int = 0
+    var sleepScore: Int = 0
+    var restingHrBpm: Int = 0
+    var latestHrBpm: Int = 0
+    var vo2Max: Double = 0
+    var vo2MaxLevel: String = "—"
+    var vitalsOutOfRange: Int = 0
+    var vitalsItems: [TileVitalItem] = []
+    var waterMl: Int = 0
+    var waterGoalMl: Int = 2200
+    var stepsGoal: Int = 10000
+    var caloriesGoal: Int = 500
 }
 
 struct EcgRecord: Codable, Identifiable {
@@ -473,16 +493,73 @@ final class HealthKitManager: ObservableObject {
         }
     }
 
+    private func buildEnrichedSummary(
+        steps: Int,
+        calories: Int,
+        distance: Int,
+        ext: ExtendedHealthMetrics,
+        snap: HealthAnalyticsSnapshot
+    ) -> DailyHealthSummary {
+        let waterMl = UserDefaults.standard.integer(forKey: Self.waterDayKey())
+        let savedBaseWater = UserDefaults.standard.integer(forKey: "bridge_water_base_goal_ml")
+        let baseWater = savedBaseWater > 0 ? savedBaseWater : 2200
+        let waterGoalMl = baseWater + snap.todaySweatMl
+        let savedStepsGoal = UserDefaults.standard.integer(forKey: "bridge_goal_steps")
+        let stepsGoal = savedStepsGoal > 0 ? savedStepsGoal : 10000
+        let savedCalsGoal = UserDefaults.standard.integer(forKey: "bridge_goal_calories")
+        let caloriesGoal = savedCalsGoal > 0 ? savedCalsGoal : 500
+        let sleepScore = snap.sleepDays.last?.qualityScore ?? snap.avgSleepQuality
+
+        let vitalsItems: [TileVitalItem] = snap.vitals.enumerated().map { idx, v in
+            let pos: Double
+            if v.isInRange {
+                let offsets = [0.46, 0.54, 0.42, 0.58, 0.50]
+                pos = offsets[idx % offsets.count]
+            } else {
+                pos = (idx % 2 == 0) ? 0.82 : 0.18
+            }
+            return TileVitalItem(id: v.id, inRange: v.isInRange, position: pos)
+        }
+
+        return DailyHealthSummary(
+            totalSteps: steps,
+            activeCalories: calories,
+            distanceMeters: distance,
+            updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000),
+            energyScore: snap.energyScore,
+            energyLabel: snap.energyLabel,
+            sleepMinutes: ext.sleepMinutes,
+            sleepScore: sleepScore,
+            restingHrBpm: snap.restingHrBpm,
+            latestHrBpm: ext.latestHeartRate,
+            vo2Max: snap.vo2MaxEstimate,
+            vo2MaxLevel: snap.vo2MaxLevel,
+            vitalsOutOfRange: snap.vitalsOutOfRangeCount,
+            vitalsItems: vitalsItems,
+            waterMl: waterMl,
+            waterGoalMl: waterGoalMl,
+            stepsGoal: stepsGoal,
+            caloriesGoal: caloriesGoal
+        )
+    }
+
     func refreshTodaySummary(completion: ((DailyHealthSummary) -> Void)?) {
         let (local, ext, snap) = bufferQueue.sync {
             (computeLocalSummaryLocked(), computeExtendedMetricsLocked(), computeAnalyticsLocked())
         }
         guard isAuthorized else {
+            let enriched = buildEnrichedSummary(
+                steps: local.totalSteps,
+                calories: local.activeCalories,
+                distance: local.distanceMeters,
+                ext: ext,
+                snap: snap
+            )
             DispatchQueue.main.async {
-                self.todaySummary = local
+                self.todaySummary = enriched
                 self.extended = ext
                 self.analytics = snap
-                completion?(local)
+                completion?(enriched)
             }
             return
         }
@@ -514,11 +591,12 @@ final class HealthKitManager: ObservableObject {
         }
 
         group.notify(queue: .main) {
-            let summary = DailyHealthSummary(
-                totalSteps: max(steps, local.totalSteps),
-                activeCalories: max(cals, local.activeCalories),
-                distanceMeters: max(dist, local.distanceMeters),
-                updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000)
+            let summary = self.buildEnrichedSummary(
+                steps: max(steps, local.totalSteps),
+                calories: max(cals, local.activeCalories),
+                distance: max(dist, local.distanceMeters),
+                ext: ext,
+                snap: snap
             )
             self.todaySummary = summary
             completion?(summary)

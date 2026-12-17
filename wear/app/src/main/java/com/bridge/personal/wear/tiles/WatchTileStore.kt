@@ -1,0 +1,150 @@
+package com.bridge.personal.wear.tiles
+
+import android.content.Context
+import androidx.wear.tiles.TileService
+import com.bridge.personal.wear.ble.BridgeRepository
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class TileVitalPoint(
+    val id: String,
+    val inRange: Boolean,
+    val position: Float
+)
+
+data class WatchTileSnapshot(
+    val totalSteps: Int = 0,
+    val activeCalories: Int = 0,
+    val distanceMeters: Int = 0,
+    val updatedAtMs: Long = 0L,
+    val energyScore: Int = 0,
+    val energyLabel: String = "Нет данных",
+    val sleepMinutes: Int = 0,
+    val sleepScore: Int = 0,
+    val restingHrBpm: Int = 0,
+    val latestHrBpm: Int = 0,
+    val vo2Max: Double = 0.0,
+    val vo2MaxLevel: String = "—",
+    val vitalsOutOfRange: Int = 0,
+    val vitalsItems: List<TileVitalPoint> = emptyList(),
+    val waterMl: Int = 0,
+    val waterGoalMl: Int = 2200,
+    val stepsGoal: Int = 10000,
+    val caloriesGoal: Int = 500
+)
+
+object WatchTileStore {
+    private const val PREFS = "bridge_tile_snapshot"
+    private const val KEY_JSON = "latest_summary_json"
+
+    fun parseHealthSummaryJson(
+        obj: JSONObject,
+        existing: WatchTileSnapshot = WatchTileSnapshot()
+    ): WatchTileSnapshot {
+        val vitalsArray = obj.optJSONArray("vitalsItems")
+        val vitals = if (vitalsArray != null) {
+            buildList {
+                for (i in 0 until vitalsArray.length()) {
+                    val item = vitalsArray.optJSONObject(i) ?: continue
+                    val id = item.optString("id")
+                    if (id.isBlank()) continue
+                    val inRange = item.optBoolean("inRange", true)
+                    val pos = item.optDouble("position", 0.5).toFloat().coerceIn(0.08f, 0.92f)
+                    add(TileVitalPoint(id = id, inRange = inRange, position = pos))
+                }
+            }
+        } else {
+            existing.vitalsItems
+        }
+
+        return WatchTileSnapshot(
+            totalSteps = obj.optInt("totalSteps", existing.totalSteps),
+            activeCalories = obj.optInt("activeCalories", existing.activeCalories),
+            distanceMeters = obj.optInt("distanceMeters", existing.distanceMeters),
+            updatedAtMs = obj.optLong("updatedAtMs", existing.updatedAtMs),
+            energyScore = obj.optInt("energyScore", existing.energyScore),
+            energyLabel = obj.optString("energyLabel", existing.energyLabel).ifBlank { existing.energyLabel },
+            sleepMinutes = obj.optInt("sleepMinutes", existing.sleepMinutes),
+            sleepScore = obj.optInt("sleepScore", existing.sleepScore),
+            restingHrBpm = obj.optInt("restingHrBpm", existing.restingHrBpm),
+            latestHrBpm = obj.optInt("latestHrBpm", existing.latestHrBpm),
+            vo2Max = obj.optDouble("vo2Max", existing.vo2Max),
+            vo2MaxLevel = obj.optString("vo2MaxLevel", existing.vo2MaxLevel).ifBlank { existing.vo2MaxLevel },
+            vitalsOutOfRange = obj.optInt("vitalsOutOfRange", existing.vitalsOutOfRange),
+            vitalsItems = vitals,
+            waterMl = obj.optInt("waterMl", existing.waterMl),
+            waterGoalMl = obj.optInt("waterGoalMl", existing.waterGoalMl).coerceAtLeast(500),
+            stepsGoal = obj.optInt("stepsGoal", existing.stepsGoal).coerceAtLeast(1000),
+            caloriesGoal = obj.optInt("caloriesGoal", existing.caloriesGoal).coerceAtLeast(100)
+        )
+    }
+
+    fun saveFromHealthSummaryJson(context: Context, obj: JSONObject): WatchTileSnapshot {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prev = loadRawSnapshot(prefs)
+        val parsed = parseHealthSummaryJson(obj, prev)
+        prefs.edit().putString(KEY_JSON, toJson(parsed).toString()).apply()
+        return parsed
+    }
+
+    fun load(context: Context): WatchTileSnapshot {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val base = loadRawSnapshot(prefs)
+        val localHr = BridgeRepository.latestHeartRate.value
+        return if (localHr > 0) base.copy(latestHrBpm = localHr) else base
+    }
+
+    fun incrementLocalWater(context: Context, deltaMl: Int) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val current = loadRawSnapshot(prefs)
+        val updated = current.copy(
+            waterMl = (current.waterMl + deltaMl).coerceAtLeast(0),
+            updatedAtMs = System.currentTimeMillis()
+        )
+        prefs.edit().putString(KEY_JSON, toJson(updated).toString()).apply()
+    }
+
+    fun requestAllTileUpdates(context: Context) {
+        val updater = runCatching { TileService.getUpdater(context) }.getOrNull() ?: return
+        runCatching { updater.requestUpdate(VitalsTileService::class.java) }
+        runCatching { updater.requestUpdate(RecoverySleepTileService::class.java) }
+        runCatching { updater.requestUpdate(CardioTileService::class.java) }
+        runCatching { updater.requestUpdate(ActivityWaterTileService::class.java) }
+    }
+
+    private fun loadRawSnapshot(prefs: android.content.SharedPreferences): WatchTileSnapshot {
+        val raw = prefs.getString(KEY_JSON, null) ?: return WatchTileSnapshot()
+        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return WatchTileSnapshot()
+        return parseHealthSummaryJson(obj)
+    }
+
+    private fun toJson(s: WatchTileSnapshot): JSONObject = JSONObject().apply {
+        put("totalSteps", s.totalSteps)
+        put("activeCalories", s.activeCalories)
+        put("distanceMeters", s.distanceMeters)
+        put("updatedAtMs", s.updatedAtMs)
+        put("energyScore", s.energyScore)
+        put("energyLabel", s.energyLabel)
+        put("sleepMinutes", s.sleepMinutes)
+        put("sleepScore", s.sleepScore)
+        put("restingHrBpm", s.restingHrBpm)
+        put("latestHrBpm", s.latestHrBpm)
+        put("vo2Max", s.vo2Max)
+        put("vo2MaxLevel", s.vo2MaxLevel)
+        put("vitalsOutOfRange", s.vitalsOutOfRange)
+        put("waterMl", s.waterMl)
+        put("waterGoalMl", s.waterGoalMl)
+        put("stepsGoal", s.stepsGoal)
+        put("caloriesGoal", s.caloriesGoal)
+        val arr = JSONArray()
+        s.vitalsItems.forEach { v ->
+            arr.put(
+                JSONObject()
+                    .put("id", v.id)
+                    .put("inRange", v.inRange)
+                    .put("position", v.position.toDouble())
+            )
+        }
+        put("vitalsItems", arr)
+    }
+}

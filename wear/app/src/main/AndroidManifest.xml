@@ -77,6 +77,50 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+
+        <service
+            android:name=".tiles.VitalsTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_vitals"
+            android:label="Показатели (Vitals)"
+            android:permission="com.google.android.wearable.permission.BIND_TILE_PROVIDER">
+            <intent-filter>
+                <action android:name="androidx.wear.tiles.action.BIND_TILE_PROVIDER" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".tiles.RecoverySleepTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_recovery"
+            android:label="Готовность и Сон"
+            android:permission="com.google.android.wearable.permission.BIND_TILE_PROVIDER">
+            <intent-filter>
+                <action android:name="androidx.wear.tiles.action.BIND_TILE_PROVIDER" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".tiles.CardioTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_cardio"
+            android:label="Кардио (VO2 Max)"
+            android:permission="com.google.android.wearable.permission.BIND_TILE_PROVIDER">
+            <intent-filter>
+                <action android:name="androidx.wear.tiles.action.BIND_TILE_PROVIDER" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".tiles.ActivityWaterTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_activity"
+            android:label="Активность и Вода"
+            android:permission="com.google.android.wearable.permission.BIND_TILE_PROVIDER">
+            <intent-filter>
+                <action android:name="androidx.wear.tiles.action.BIND_TILE_PROVIDER" />
+            </intent-filter>
+        </service>
     </application>
 
 </manifest>

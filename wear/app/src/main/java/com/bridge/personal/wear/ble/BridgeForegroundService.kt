@@ -47,6 +47,7 @@ import com.bridge.personal.wear.health.HealthSampleEntity
 import com.bridge.personal.wear.health.SamsungSensorManager
 import com.bridge.personal.wear.health.WearHealthManager
 import com.bridge.personal.wear.photos.PhotoReceiver
+import com.bridge.personal.wear.tiles.WatchTileStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteBuffer
@@ -367,6 +368,8 @@ class BridgeForegroundService : Service() {
     }
 
     fun logWaterFromWatch(deltaMl: Int = 250) {
+        WatchTileStore.incrementLocalWater(this, deltaMl)
+        WatchTileStore.requestAllTileUpdates(this)
         val json = JSONObject()
             .put("deltaMl", deltaMl)
             .put("timestampMs", System.currentTimeMillis())
@@ -671,6 +674,8 @@ class BridgeForegroundService : Service() {
                         updatedAtMs = obj.optLong("updatedAtMs", System.currentTimeMillis())
                     )
                 )
+                WatchTileStore.saveFromHealthSummaryJson(this, obj)
+                WatchTileStore.requestAllTileUpdates(this)
             }
             PacketType.DEVICE_CONTROL -> {
                 val statusBytes = DeviceControlHandler.handleCommand(this, frame.payload)
