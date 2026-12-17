@@ -39,6 +39,7 @@ struct ControlTabView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     ecoModeCard
+                    backgroundKeepAliveCard
                     alarmsCard
                     muteCard
                     diagnosticsCard
@@ -65,6 +66,26 @@ struct ControlTabView: View {
             .tint(.green)
 
             Text("Отключает ночной SpO2, авто-распознавание тренировок и напоминания о разминке; синхронизация каждые 15 минут.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(16)
+        .liquidGlass(cornerRadius: 22)
+    }
+
+    private var backgroundKeepAliveCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle(isOn: Binding(
+                get: { bridge.backgroundKeepAliveEnabled },
+                set: { bridge.setBackgroundKeepAlive($0) }
+            )) {
+                Label("Не выгружать в фоне", systemImage: "bolt.shield.fill")
+                    .font(.headline)
+                    .foregroundStyle(.blue)
+            }
+            .tint(.blue)
+
+            Text("Удерживает L2CAP-связь при блокировке экрана для фоновой выгрузки телеметрии, обновления плиток часов и мгновенного Поиска iPhone. Не мешает музыке и звонкам.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

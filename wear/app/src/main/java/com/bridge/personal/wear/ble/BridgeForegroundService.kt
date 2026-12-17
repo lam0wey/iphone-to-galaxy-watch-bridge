@@ -101,6 +101,7 @@ class BridgeForegroundService : Service() {
     private var bluetoothAdapter: BluetoothAdapter? = null
     private var advertiser: BluetoothLeAdvertiser? = null
     private var gattServer: BluetoothGattServer? = null
+    private var controlGattChar: BluetoothGattCharacteristic? = null
     private var clientGatt: BluetoothGatt? = null
     private var connectedIphone: BluetoothDevice? = null
 
@@ -126,6 +127,7 @@ class BridgeForegroundService : Service() {
     private var lastHealthFlushMs = 0L
     private var lastAutoSleepProbeMs = 0L
     private var lastPeriodicHrMs = 0L
+    private var lastSyncWakeNotifyMs = 0L
     private var pendingAncsConnectRunnable: Runnable? = null
     private val gattOpTimeoutRunnable: Runnable = Runnable {
         synchronized(gattLock) {
@@ -382,6 +384,23 @@ class BridgeForegroundService : Service() {
     fun sendFindIphone(start: Boolean) {
         val json = JSONObject().put("action", if (start) "start" else "stop").toString()
         sendL2capPacket(PacketType.FIND_DEVICE, json.toByteArray(Charsets.UTF_8))
+        sendGattControlNotification(if (start) "FIND_START" else "FIND_STOP")
+    }
+
+    @Suppress("DEPRECATION")
+    private fun sendGattControlNotification(command: String) {
+        val server = gattServer ?: return
+        val iphone = connectedIphone ?: return
+        val ch = controlGattChar ?: return
+        val bytes = command.toByteArray(Charsets.UTF_8)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                server.notifyCharacteristicChanged(iphone, ch, false, bytes)
+            } else {
+                ch.value = bytes
+                server.notifyCharacteristicChanged(iphone, ch, false)
+            }
+        }
     }
 
     fun sendClipboardToIphone(text: String) {
@@ -651,7 +670,14 @@ class BridgeForegroundService : Service() {
         lastHealthFlushMs = System.currentTimeMillis()
         val batch = healthQueue.peekBatch(50)
         if (batch.isNotEmpty()) {
-            sendL2capPacket(PacketType.HEALTH_BATCH, healthQueue.toBatchJson(batch))
+            val sent = sendL2capPacket(PacketType.HEALTH_BATCH, healthQueue.toBatchJson(batch))
+            if (!sent && connectedIphone != null) {
+                val now = System.currentTimeMillis()
+                if (now - lastSyncWakeNotifyMs >= 5 * 60_000L) {
+                    lastSyncWakeNotifyMs = now
+                    sendGattControlNotification("SYNC_WAKE")
+                }
+            }
         }
     }
 
@@ -737,6 +763,7 @@ class BridgeForegroundService : Service() {
                     )
                 )
             }
+            controlGattChar = controlChar
             val infoChar = BluetoothGattCharacteristic(
                 BridgeUuids.DEVICE_INFO_CHAR,
                 BluetoothGattCharacteristic.PROPERTY_READ,

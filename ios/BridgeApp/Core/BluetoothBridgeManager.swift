@@ -60,6 +60,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     @Published private(set) var watchSensorProgress: Int = 0
     @Published private(set) var watchSleepTracking: Bool = false
     @Published var watchEcoMode: Bool = UserDefaults.standard.bool(forKey: "bridge_watch_eco_mode")
+    @Published var backgroundKeepAliveEnabled: Bool = UserDefaults.standard.bool(forKey: "bridge_ios_bg_keep_alive")
     @Published private(set) var isFindingIphone: Bool = false
 
     let healthKit = HealthKitManager()
@@ -79,6 +80,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     private var lastHighHrAlertDate: Date?
     private var findSoundTimer: Timer?
     private var findAudioPlayer: AVAudioPlayer?
+    private var keepAliveAudioPlayer: AVAudioPlayer?
     private var cancellables = Set<AnyCancellable>()
     private var pendingWifiTransferIds: Set<String> = []
     private var tempPhotoURLs: [String: URL] = [:]
@@ -140,6 +142,15 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
             name: UIApplication.willEnterForegroundNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(onAudioSessionInterruption(_:)),
+            name: AVAudioSession.interruptionNotification,
+            object: nil
+        )
+        if backgroundKeepAliveEnabled {
+            startSilentKeepAlive()
+        }
 
         centralManager = CBCentralManager(
             delegate: self,
@@ -154,6 +165,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     deinit {
         NotificationCenter.default.removeObserver(self)
         findSoundTimer?.invalidate()
+        keepAliveAudioPlayer?.stop()
         offlinePhotoServer.stop()
     }
 
@@ -380,6 +392,88 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
         UserDefaults.standard.set(enabled, forKey: "bridge_watch_eco_mode")
         sendJsonFrame(type: .deviceControl, dict: ["action": "setEcoMode", "value": enabled])
         log(enabled ? "Watch Eco Mode: ON" : "Watch Eco Mode: OFF")
+    }
+
+    func setBackgroundKeepAlive(_ enabled: Bool) {
+        backgroundKeepAliveEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "bridge_ios_bg_keep_alive")
+        if enabled {
+            startSilentKeepAlive()
+        } else {
+            stopSilentKeepAlive()
+        }
+        log(enabled ? "Background Keep-Alive: ON" : "Background Keep-Alive: OFF")
+    }
+
+    private func startSilentKeepAlive() {
+        guard !isFindingIphone else { return }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try session.setActive(true)
+            if keepAliveAudioPlayer == nil {
+                let player = try AVAudioPlayer(data: makeSilentWavData())
+                player.numberOfLoops = -1
+                player.volume = 0.0
+                player.prepareToPlay()
+                keepAliveAudioPlayer = player
+            }
+            if keepAliveAudioPlayer?.isPlaying != true {
+                keepAliveAudioPlayer?.play()
+            }
+        } catch {
+            log("Keep-Alive audio error: \(error.localizedDescription)")
+        }
+    }
+
+    private func stopSilentKeepAlive() {
+        keepAliveAudioPlayer?.stop()
+        keepAliveAudioPlayer = nil
+        if !isFindingIphone {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+    }
+
+    @objc private func onAudioSessionInterruption(_ notification: Notification) {
+        guard let info = notification.userInfo,
+              let typeRaw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: typeRaw),
+              type == .ended,
+              backgroundKeepAliveEnabled,
+              !isFindingIphone else {
+            return
+        }
+        startSilentKeepAlive()
+    }
+
+    private func makeSilentWavData() -> Data {
+        let sampleRate = 8000
+        let totalSamples = sampleRate
+        let dataSize = UInt32(totalSamples * 2)
+        var wav = Data(capacity: 44 + Int(dataSize))
+        wav.append(contentsOf: Array("RIFF".utf8))
+        var chunkSize = (36 + dataSize).littleEndian
+        wav.append(Data(bytes: &chunkSize, count: 4))
+        wav.append(contentsOf: Array("WAVEfmt ".utf8))
+        var subchunk1: UInt32 = UInt32(16).littleEndian
+        var audioFormat: UInt16 = UInt16(1).littleEndian
+        var numChannels: UInt16 = UInt16(1).littleEndian
+        var srLE: UInt32 = UInt32(sampleRate).littleEndian
+        var byteRate: UInt32 = UInt32(sampleRate * 2).littleEndian
+        var blockAlign: UInt16 = UInt16(2).littleEndian
+        var bitsPerSample: UInt16 = UInt16(16).littleEndian
+        wav.append(Data(bytes: &subchunk1, count: 4))
+        wav.append(Data(bytes: &audioFormat, count: 2))
+        wav.append(Data(bytes: &numChannels, count: 2))
+        wav.append(Data(bytes: &srLE, count: 4))
+        wav.append(Data(bytes: &byteRate, count: 4))
+        wav.append(Data(bytes: &blockAlign, count: 2))
+        wav.append(Data(bytes: &bitsPerSample, count: 2))
+        wav.append(contentsOf: Array("data".utf8))
+        var dataLE = dataSize.littleEndian
+        wav.append(Data(bytes: &dataLE, count: 4))
+        wav.append(Data(count: Int(dataSize)))
+        return wav
     }
 
     func syncHealthSummaryToWatch() {
@@ -907,12 +1001,13 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
 
     private func startFindIphoneAlert() {
         isFindingIphone = true
+        keepAliveAudioPlayer?.stop()
         findSoundTimer?.invalidate()
         findAudioPlayer?.stop()
 
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default, options: [])
+            try session.setCategory(.playback, mode: .default, options: [.duckOthers])
             try session.setActive(true)
             let player = try AVAudioPlayer(data: makeSonarPingWavData())
             player.numberOfLoops = -1
@@ -931,7 +1026,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
                 AudioServicesPlayAlertSound(SystemSoundID(1005))
             }
         }
-        postLocalNotification(title: "Поиск iPhone", body: "Сигнал запущен с Galaxy Watch 7.")
+        postLocalNotification(title: "Поиск iPhone", body: "Сигнал запущен с Galaxy Watch 7.", timeSensitive: true)
     }
 
     func stopFindIphoneAlert() {
@@ -939,8 +1034,12 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
         findSoundTimer = nil
         findAudioPlayer?.stop()
         findAudioPlayer = nil
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         isFindingIphone = false
+        if backgroundKeepAliveEnabled {
+            startSilentKeepAlive()
+        } else {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 
     private func makeSonarPingWavData() -> Data {
@@ -1010,11 +1109,14 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
         )
     }
 
-    private func postLocalNotification(title: String, body: String) {
+    private func postLocalNotification(title: String, body: String, timeSensitive: Bool = false) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
+        if timeSensitive {
+            content.interruptionLevel = .timeSensitive
+        }
         let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(req)
     }
@@ -1241,6 +1343,24 @@ extension BluetoothBridgeManager: CBPeripheralDelegate {
                 isOpeningL2cap = true
                 log("Opening L2CAP channel PSM \(psm)...")
                 peripheral.openL2CAPChannel(CBL2CAPPSM(psm))
+            }
+        } else if characteristic.uuid == BridgeUuids.controlChar {
+            let cmd = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            switch cmd {
+            case "FIND_START":
+                log("GATT wakeup: FIND_START")
+                startFindIphoneAlert()
+            case "FIND_STOP":
+                log("GATT wakeup: FIND_STOP")
+                stopFindIphoneAlert()
+            case "SYNC_WAKE":
+                log("GATT wakeup: SYNC_WAKE")
+                if !l2capReady && !isOpeningL2cap {
+                    scheduleL2capPsmRead(after: 0.3)
+                    scheduleHandshakeWatchdog(for: peripheral)
+                }
+            default:
+                break
             }
         }
     }
