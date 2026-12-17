@@ -43,6 +43,8 @@
 	<string>Запись шагов, пульса, тренировок, сна и метрик с Galaxy Watch 7 в Apple Health.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Локальная сеть используется для быстрой передачи оригиналов фото на часы без интернета.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Доступ к фотоплёнке нужен для чтения оригинальных имён файлов и сортировки фото по названию при отправке на часы.</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

@@ -54,6 +54,43 @@ class PhotoReceiver(
                 else -> false
             }
         }
+
+        fun naturalCompare(a: String, b: String): Int {
+            var i = 0
+            var j = 0
+            while (i < a.length && j < b.length) {
+                val ca = a[i]
+                val cb = b[j]
+                if (ca.isDigit() && cb.isDigit()) {
+                    var sa = i
+                    while (sa < a.length && a[sa] == '0') sa++
+                    var ea = i
+                    while (ea < a.length && a[ea].isDigit()) ea++
+
+                    var sb = j
+                    while (sb < b.length && b[sb] == '0') sb++
+                    var eb = j
+                    while (eb < b.length && b[eb].isDigit()) eb++
+
+                    val lenA = ea - sa
+                    val lenB = eb - sb
+                    if (lenA != lenB) return lenA.compareTo(lenB)
+                    for (k in 0 until lenA) {
+                        val cmp = a[sa + k].compareTo(b[sb + k])
+                        if (cmp != 0) return cmp
+                    }
+                    if (ea - i != eb - j) return (ea - i).compareTo(eb - j)
+                    i = ea
+                    j = eb
+                } else {
+                    val cmp = ca.lowercaseChar().compareTo(cb.lowercaseChar())
+                    if (cmp != 0) return cmp
+                    i++
+                    j++
+                }
+            }
+            return a.length.compareTo(b.length)
+        }
     }
 
     private data class ActiveTransfer(
@@ -78,7 +115,7 @@ class PhotoReceiver(
     fun listPhotos(): List<File> {
         return photosDir.listFiles()
             ?.filter { it.isFile && !it.name.endsWith(".part") }
-            ?.sortedByDescending { it.lastModified() }
+            ?.sortedWith { a, b -> naturalCompare(a.name, b.name) }
             ?: emptyList()
     }
 
@@ -165,10 +202,13 @@ class PhotoReceiver(
         }
         val token = json.getString("token")
         val files: JSONArray = json.getJSONArray("files")
+        val sortedItems = (0 until files.length())
+            .map { files.getJSONObject(it) }
+            .sortedWith { o1, o2 -> naturalCompare(o1.optString("fileName"), o2.optString("fileName")) }
+        val batchBaseMs = System.currentTimeMillis() + sortedItems.size * 2000L
 
         ioExecutor.execute {
-            for (i in 0 until files.length()) {
-                val item = files.getJSONObject(i)
+            for ((idx, item) in sortedItems.withIndex()) {
                 val transferId = UUID.fromString(item.getString("transferId")).toString().lowercase()
                 val fileName = item.getString("fileName").replace(Regex("[^a-zA-Z0-9._-]"), "_")
                 val mimeType = item.optString("mimeType", "image/jpeg")
@@ -217,7 +257,7 @@ class PhotoReceiver(
                     val actualHash = sha256Hex(partFile)
                     if (actualHash == sha256) {
                         partFile.renameTo(finalFile)
-                        exportToSystemGallery(finalFile, mimeType)
+                        exportToSystemGallery(finalFile, mimeType, explicitTimestampMs = batchBaseMs - idx * 2000L)
                         sendAck(transferId, sizeBytes, "verified")
                         BridgeRepository.setPhotoProgress(
                             PhotoTransferProgress(transferId, finalFile.name, sizeBytes, sizeBytes, "verified")
@@ -296,9 +336,9 @@ class PhotoReceiver(
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    private fun exportToSystemGallery(file: File, mimeType: String) {
+    private fun exportToSystemGallery(file: File, mimeType: String, explicitTimestampMs: Long? = null) {
         runCatching {
-            val timestampMs = synchronized(galleryOrderLock) {
+            val timestampMs = explicitTimestampMs ?: synchronized(galleryOrderLock) {
                 val now = System.currentTimeMillis()
                 lastGalleryOrderMs = maxOf(now, lastGalleryOrderMs + 2000L)
                 lastGalleryOrderMs
@@ -323,6 +363,12 @@ class PhotoReceiver(
             }
             values.clear()
             values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            values.put(MediaStore.Images.Media.DATE_TAKEN, timestampMs)
+            values.put(MediaStore.Images.Media.DATE_ADDED, timestampSec)
+            values.put(MediaStore.Images.Media.DATE_MODIFIED, timestampSec)
+            resolver.update(uri, values, null, null)
+            Thread.sleep(120)
+            values.clear()
             values.put(MediaStore.Images.Media.DATE_TAKEN, timestampMs)
             values.put(MediaStore.Images.Media.DATE_ADDED, timestampSec)
             values.put(MediaStore.Images.Media.DATE_MODIFIED, timestampSec)

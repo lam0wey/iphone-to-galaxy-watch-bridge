@@ -26,4 +26,11 @@ class PhotoReceiverValidationTest {
         assertFalse(PhotoReceiver.isPrivateLocalHttpUrl("http://example.com:8080"))
         assertFalse(PhotoReceiver.isPrivateLocalHttpUrl("file:///etc/passwd"))
     }
+
+    @Test
+    fun naturalCompare_sortsNumericFilenamesNaturally() {
+        val input = listOf("img_10.jpg", "img_2.jpg", "img_1.jpg", "a.jpg")
+        val sorted = input.sortedWith { a, b -> PhotoReceiver.naturalCompare(a, b) }
+        assertEquals(listOf("a.jpg", "img_1.jpg", "img_2.jpg", "img_10.jpg"), sorted)
+    }
 }

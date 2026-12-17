@@ -1,3 +1,4 @@
+import Photos
 import PhotosUI
 import SwiftUI
 
@@ -64,7 +65,8 @@ struct PhotosTabView: View {
         VStack(spacing: 12) {
             PhotosPicker(
                 selection: $selectedPhotoItems,
-                matching: .images
+                matching: .images,
+                photoLibrary: .shared()
             ) {
                 HStack {
                     Image(systemName: "photo.on.rectangle.angled")
@@ -88,6 +90,9 @@ struct PhotosTabView: View {
             .onChange(of: selectedPhotoItems) { newItems in
                 guard !newItems.isEmpty else { return }
                 Task {
+                    if PHPhotoLibrary.authorizationStatus(for: .readWrite) == .notDetermined {
+                        _ = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+                    }
                     var prepared: [PreparedOriginalPhoto] = []
                     let total = newItems.count
                     for (idx, item) in newItems.enumerated() {

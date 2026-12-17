@@ -29,7 +29,9 @@ enum PhotoExportHelper {
         if let localId = item.itemIdentifier {
             let assets = PHAsset.fetchAssets(withLocalIdentifiers: [localId], options: nil)
             if let asset = assets.firstObject {
-                resolvedName = PHAssetResource.assetResources(for: asset).first?.originalFilename
+                let resources = PHAssetResource.assetResources(for: asset)
+                resolvedName = resources.first(where: { $0.type == .photo || $0.type == .fullSizePhoto })?.originalFilename
+                    ?? resources.first?.originalFilename
             }
         }
         let fileName = resolvedName ?? String(format: "%03d_IMG.%@", index + 1, ext)
