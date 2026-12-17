@@ -83,6 +83,10 @@ class SamsungSensorManager(
     private var sleepOffWristStreak: Int = 0
     @Volatile
     var ecoModeEnabled: Boolean = false
+    @Volatile
+    var lastCompletedWorkoutSweatMl: Double = 0.0
+    var isOnWristProvider: () -> Boolean = { true }
+    var onSleepStateChanged: ((sleeping: Boolean, savedMinutes: Int) -> Unit)? = null
     var isAutoSleepSession: Boolean = false
         private set
     var autoSleepDismissedTonight: Boolean = false
@@ -781,6 +785,7 @@ class SamsungSensorManager(
             sleepOffWristStreak = 0
             BridgeRepository.resetSleepStepCounter()
             _isSleepTracking.value = true
+            onSleepStateChanged?.invoke(true, 0)
 
             // Duty-cycled sleep sampling: 25s burst every 15 min saves ~97% optical LED power
             scheduleNextSleepBurst(delayMs = 60_000L)
@@ -806,7 +811,7 @@ class SamsungSensorManager(
     }
 
     private fun runSleepDutyBurst() {
-        if (!_isSleepTracking.value || _measureState.value.isMeasuring) return
+        if (!_isSleepTracking.value || _measureState.value.isMeasuring || !isOnWristProvider()) return
         val supported = trackingService?.trackingCapability?.supportHealthTrackerTypes ?: emptyList()
         sleepBurstCount++
 
@@ -930,7 +935,7 @@ class SamsungSensorManager(
     }
 
     private fun runSilentNightSpO2() {
-        if (ecoModeEnabled || !_isSleepTracking.value || _measureState.value.isMeasuring) return
+        if (ecoModeEnabled || !_isSleepTracking.value || _measureState.value.isMeasuring || !isOnWristProvider()) return
         val supported = trackingService?.trackingCapability?.supportHealthTrackerTypes ?: emptyList()
         if (!supported.contains(HealthTrackerType.SPO2_ON_DEMAND)) return
         val tracker = trackingService?.getHealthTracker(HealthTrackerType.SPO2_ON_DEMAND) ?: return
@@ -989,9 +994,11 @@ class SamsungSensorManager(
         sleepTrackers.forEach { runCatching { it.unsetEventListener() } }
         sleepTrackers.clear()
         val endMs = System.currentTimeMillis()
+        var savedMins = 0
         if (sleepStartMs > 0L && endMs > sleepStartMs) {
             val mins = ((endMs - sleepStartMs) / 60_000L).coerceAtLeast(1L)
             if (manual || mins >= 10L) {
+                savedMins = mins.toInt()
                 queueStore.enqueue(
                     HealthSampleEntity("gw7_sleep_$sleepStartMs", "sleep", mins.toDouble(), sleepStartMs, endMs)
                 )
@@ -1002,9 +1009,14 @@ class SamsungSensorManager(
         sleepStartMs = 0L
         _isSleepTracking.value = false
         emitStatusToPhone()
+        onSleepStateChanged?.invoke(false, savedMins)
     }
 
     fun probeOnWristAndRest(onResult: (onWrist: Boolean, hrBpm: Int) -> Unit) {
+        if (!isOnWristProvider()) {
+            mainHandler.post { onResult(false, 0) }
+            return
+        }
         ensureConnected {
             if (_measureState.value.isMeasuring || _isSleepTracking.value) {
                 onResult(false, 0)
@@ -1082,6 +1094,7 @@ class SamsungSensorManager(
     fun stopWorkoutSweatLoss() {
         runCatching { workoutSweatTracker?.unsetEventListener() }
         workoutSweatTracker = null
+        lastCompletedWorkoutSweatMl = workoutSweatMl.toDouble()
         if (workoutSweatMl > 0f) {
             val json = JSONObject().apply {
                 put("timestampMs", System.currentTimeMillis())

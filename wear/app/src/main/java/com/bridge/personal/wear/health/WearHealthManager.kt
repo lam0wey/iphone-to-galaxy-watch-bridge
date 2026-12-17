@@ -47,6 +47,12 @@ class WearHealthManager(
 
     private var activeWorkoutStartMs: Long = 0L
     private var activeWorkoutType: String = "running"
+    private val workoutHrSamples = mutableListOf<Int>()
+    private var workoutMaxHr: Int = 0
+    private var isAutoPaused: Boolean = false
+    private var workoutPausedTotalMs: Long = 0L
+    private var workoutPauseStartMs: Long = 0L
+    var workoutSweatMlProvider: () -> Double = { 0.0 }
 
     private val passiveCallback = object : PassiveListenerCallback {
         override fun onNewDataPointsReceived(dataPoints: DataPointContainer) {
@@ -194,11 +200,31 @@ class WearHealthManager(
                 )
                 activeWorkoutStartMs = System.currentTimeMillis()
                 activeWorkoutType = typeName
+                synchronized(workoutHrSamples) { workoutHrSamples.clear() }
+                workoutMaxHr = 0
+                isAutoPaused = false
+                workoutPausedTotalMs = 0L
+                workoutPauseStartMs = 0L
                 exerciseClient.startExercise(config)
                 BridgeRepository.setWorkoutActive(true, typeName)
             } catch (e: Exception) {
                 Log.e(TAG, "Start workout failed: ${e.message}")
             }
+        }
+    }
+
+    fun checkAutoPause(nowMs: Long = System.currentTimeMillis()) {
+        if (!BridgeRepository.isWorkoutActive.value) return
+        if (activeWorkoutType != "running" && activeWorkoutType != "walking") return
+        val idleMs = nowMs - BridgeRepository.lastStepActivityMs
+        if (!isAutoPaused && idleMs >= 30_000L) {
+            isAutoPaused = true
+            workoutPauseStartMs = nowMs
+            Log.i(TAG, "Workout auto-paused")
+        } else if (isAutoPaused && idleMs < 15_000L) {
+            workoutPausedTotalMs += (nowMs - workoutPauseStartMs).coerceAtLeast(0L)
+            isAutoPaused = false
+            Log.i(TAG, "Workout auto-resumed")
         }
     }
 
@@ -218,12 +244,26 @@ class WearHealthManager(
         override fun onExerciseUpdateReceived(update: ExerciseUpdate) {
             val metrics = update.latestMetrics
             metrics.getData(DataType.HEART_RATE_BPM).lastOrNull()?.let { dp ->
-                BridgeRepository.setLatestHeartRate(dp.value.toInt())
+                val bpm = dp.value.toInt()
+                BridgeRepository.setLatestHeartRate(bpm)
+                if (bpm > 0) {
+                    synchronized(workoutHrSamples) { workoutHrSamples.add(bpm) }
+                    if (bpm > workoutMaxHr) workoutMaxHr = bpm
+                }
             }
             if (update.exerciseStateInfo.state.isEnded) {
                 val endMs = System.currentTimeMillis()
+                if (isAutoPaused && workoutPauseStartMs > 0L) {
+                    workoutPausedTotalMs += (endMs - workoutPauseStartMs).coerceAtLeast(0L)
+                    isAutoPaused = false
+                }
+                val activeSec = ((endMs - activeWorkoutStartMs - workoutPausedTotalMs) / 1000L).coerceAtLeast(1L)
                 val calories = metrics.getData(DataType.CALORIES_TOTAL)?.total ?: 0.0
                 val distance = metrics.getData(DataType.DISTANCE_TOTAL)?.total ?: 0.0
+                val hrs = synchronized(workoutHrSamples) { workoutHrSamples.toList() }
+                val avgHr = if (hrs.isNotEmpty()) hrs.average().toInt() else 0
+                val paceSecPerKm = if (distance >= 100.0) ((activeSec * 1000.0) / distance).toInt() else 0
+                val sweatMl = workoutSweatMlProvider()
                 val record = JSONObject().apply {
                     put("syncId", "gw7_workout_${UUID.randomUUID()}")
                     put("type", activeWorkoutType)
@@ -231,6 +271,11 @@ class WearHealthManager(
                     put("endMs", endMs)
                     put("calories", calories)
                     put("distance", distance)
+                    if (avgHr > 0) put("avgHr", avgHr)
+                    if (workoutMaxHr > 0) put("maxHr", workoutMaxHr)
+                    put("activeDurationSec", activeSec)
+                    if (paceSecPerKm > 0) put("paceSecPerKm", paceSecPerKm)
+                    if (sweatMl > 0.0) put("sweatLossMl", sweatMl)
                 }.toString().toByteArray(Charsets.UTF_8)
                 onWorkoutCompleted(record)
                 BridgeRepository.setWorkoutActive(false, null)

@@ -30,9 +30,9 @@ class L2capBridgeServer(
     @Volatile
     private var activeSocket: BluetoothSocket? = null
     private val acceptExecutor = Executors.newSingleThreadExecutor()
-    private val readExecutor = Executors.newSingleThreadExecutor()
-    private val writeExecutor = Executors.newSingleThreadExecutor()
-    private val dispatchExecutor = Executors.newSingleThreadExecutor()
+    private val readExecutor = BackgroundExecutors.newLittleCoreExecutor("L2capRead")
+    private val writeExecutor = BackgroundExecutors.newLittleCoreExecutor("L2capWrite")
+    private val dispatchExecutor = BackgroundExecutors.newLittleCoreExecutor("L2capDispatch")
 
     @Volatile
     var psm: Int = 0

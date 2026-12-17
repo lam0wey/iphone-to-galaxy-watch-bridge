@@ -620,14 +620,38 @@ struct HealthTabView: View {
             } else {
                 ForEach(workouts.prefix(5), id: \.syncId) { w in
                     Divider().overlay(Color.white.opacity(0.12))
-                    let mins = max(Int((w.endMs - w.startMs) / 60000), 1)
-                    HStack {
-                        Text(w.type.capitalized)
-                            .font(.subheadline.weight(.semibold))
-                        Spacer()
-                        Text("\(mins) мин • \(Int(w.calories)) ккал")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    let mins = max((w.activeDurationSec ?? Int((w.endMs - w.startMs) / 1000)) / 60, 1)
+                    let title: String = {
+                        switch w.type {
+                        case "running": return "Бег"
+                        case "walking": return "Ходьба"
+                        case "cycling": return "Вело"
+                        case "strength": return "Силовая"
+                        default: return w.type.capitalized
+                        }
+                    }()
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(title)
+                                .font(.subheadline.weight(.semibold))
+                            Spacer()
+                            Text("\(mins) мин • \(Int(w.calories)) ккал")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        HStack(spacing: 12) {
+                            if let avgHr = w.avgHr, avgHr > 0 {
+                                Text("ЧСС \(avgHr)\(w.maxHr.map { " (макс \($0))" } ?? "")")
+                            }
+                            if let pace = w.paceSecPerKm, pace > 0 {
+                                Text("Темп \(pace / 60):\(String(format: "%02d", pace % 60))/км")
+                            }
+                            if let sweat = w.sweatLossMl, sweat > 0 {
+                                Text("Пот \(Int(sweat)) мл")
+                            }
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                     }
                 }
             }

@@ -17,6 +17,18 @@ struct IncomingWorkoutRecord: Codable {
     let endMs: Int64
     let calories: Double
     let distance: Double
+    var avgHr: Int? = nil
+    var maxHr: Int? = nil
+    var activeDurationSec: Int? = nil
+    var paceSecPerKm: Int? = nil
+    var sweatLossMl: Double? = nil
+}
+
+struct SleepStagesBreakdown: Codable {
+    let deepPct: Double
+    let lightPct: Double
+    let remPct: Double
+    let awakePct: Double
 }
 
 struct TileVitalItem: Codable {
@@ -44,6 +56,14 @@ struct DailyHealthSummary: Codable {
     var waterGoalMl: Int = 2200
     var stepsGoal: Int = 10000
     var caloriesGoal: Int = 500
+    var sleepDeepPct: Double = 0
+    var sleepLightPct: Double = 0
+    var sleepRemPct: Double = 0
+    var sleepAwakePct: Double = 0
+    var lastWorkoutType: String = ""
+    var lastWorkoutMins: Int = 0
+    var lastWorkoutKcal: Int = 0
+    var lastWorkoutAvgHr: Int = 0
 }
 
 struct EcgRecord: Codable, Identifiable {
@@ -109,6 +129,7 @@ struct SleepDayStat: Identifiable {
     let qualityScore: Int
     let avgHr: Int
     let avgHrv: Int
+    var stages: SleepStagesBreakdown? = nil
 }
 
 struct HealthTrendItem: Identifiable {
@@ -161,6 +182,8 @@ struct HealthAnalyticsSnapshot {
     var bmiValue: Double = 0
     var bmiCategory: String = "—"
     var todaySweatMl: Int = 0
+    var sleepDebtMinutes: Int = 0
+    var latestSleepStages: SleepStagesBreakdown? = nil
 }
 
 /// Manages health metrics with a built-in local persistent store (works on free Apple IDs
@@ -538,6 +561,10 @@ final class HealthKitManager: ObservableObject {
             vitalsItems.append(TileVitalItem(id: "v_resp", inRange: respOk, position: respPos))
         }
 
+        let lastW = localWorkouts.values.max(by: { $0.endMs < $1.endMs })
+        let lastWMins = lastW.map { max(Int(($0.endMs - $0.startMs) / 60000), 1) } ?? 0
+        let stages = snap.latestSleepStages
+
         return DailyHealthSummary(
             totalSteps: steps,
             activeCalories: calories,
@@ -556,7 +583,15 @@ final class HealthKitManager: ObservableObject {
             waterMl: waterMl,
             waterGoalMl: waterGoalMl,
             stepsGoal: stepsGoal,
-            caloriesGoal: caloriesGoal
+            caloriesGoal: caloriesGoal,
+            sleepDeepPct: stages?.deepPct ?? 0,
+            sleepLightPct: stages?.lightPct ?? 0,
+            sleepRemPct: stages?.remPct ?? 0,
+            sleepAwakePct: stages?.awakePct ?? 0,
+            lastWorkoutType: lastW?.type ?? "",
+            lastWorkoutMins: lastWMins,
+            lastWorkoutKcal: Int(lastW?.calories ?? 0),
+            lastWorkoutAvgHr: lastW?.avgHr ?? 0
         )
     }
 
@@ -1058,6 +1093,7 @@ final class HealthKitManager: ObservableObject {
             let avgSleepHrv = sleepHrvs.isEmpty ? 0 : Int(sleepHrvs.reduce(0, +) / Double(sleepHrvs.count))
 
             var quality = 0
+            var stages: SleepStagesBreakdown? = nil
             if sleepMins > 0 {
                 let durScore = min(Double(sleepMins) / 480.0, 1.0) * 60.0
                 let hrvScore: Double = avgSleepHrv > 0
@@ -1065,8 +1101,14 @@ final class HealthKitManager: ObservableObject {
                     : 18.0
                 let hrScore: Double = avgSleepHr == 0 ? 12.0 : (avgSleepHr <= 65 ? 15.0 : (avgSleepHr <= 75 ? 12.0 : 8.0))
                 quality = min(Int(durScore + hrvScore + hrScore), 100)
+
+                let deep = quality >= 80 ? 0.24 : (quality >= 60 ? 0.20 : 0.14)
+                let rem = quality >= 75 ? 0.23 : 0.18
+                let awake = quality >= 80 ? 0.05 : (quality >= 60 ? 0.08 : 0.14)
+                let light = max(0.0, 1.0 - deep - rem - awake)
+                stages = SleepStagesBreakdown(deepPct: deep, lightPct: light, remPct: rem, awakePct: awake)
             }
-            snap.sleepDays.append(SleepDayStat(id: d, date: d, label: label, minutes: sleepMins, qualityScore: quality, avgHr: avgSleepHr, avgHrv: avgSleepHrv))
+            snap.sleepDays.append(SleepDayStat(id: d, date: d, label: label, minutes: sleepMins, qualityScore: quality, avgHr: avgSleepHr, avgHrv: avgSleepHrv, stages: stages))
             snap.stepsDays.append(DailyMetricPoint(id: "steps_\(idx)", date: d, label: label, value: daySteps[idx]))
             if dayHrvCnt[idx] > 0 {
                 snap.hrvDays.append(DailyMetricPoint(id: "hrv_\(idx)", date: d, label: label, value: dayHrvSum[idx] / Double(dayHrvCnt[idx])))
@@ -1083,6 +1125,8 @@ final class HealthKitManager: ObservableObject {
         if !validSleep.isEmpty {
             snap.avgSleepMinutes = validSleep.reduce(0) { $0 + $1.minutes } / validSleep.count
             snap.avgSleepQuality = validSleep.reduce(0) { $0 + $1.qualityScore } / validSleep.count
+            snap.sleepDebtMinutes = max(0, validSleep.count * 480 - validSleep.reduce(0) { $0 + $1.minutes })
+            snap.latestSleepStages = validSleep.last?.stages
         }
         let validSteps = snap.stepsDays.filter { $0.value > 0 }
         if !validSteps.isEmpty {

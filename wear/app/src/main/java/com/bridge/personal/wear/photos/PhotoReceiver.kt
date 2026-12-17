@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
+import com.bridge.personal.wear.ble.BackgroundExecutors
 import com.bridge.personal.wear.ble.BridgeRepository
 import com.bridge.personal.wear.ble.PacketType
 import com.bridge.personal.wear.ble.PhotoTransferProgress
@@ -70,7 +71,7 @@ class PhotoReceiver(
         File(context.filesDir, "photos").apply { mkdirs() }
     }
     private val transfers = mutableMapOf<String, ActiveTransfer>()
-    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val ioExecutor = BackgroundExecutors.newLittleCoreExecutor("PhotoIo")
     private val galleryOrderLock = Any()
     private var lastGalleryOrderMs = 0L
 

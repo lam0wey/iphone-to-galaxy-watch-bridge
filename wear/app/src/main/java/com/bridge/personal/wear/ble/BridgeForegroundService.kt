@@ -47,6 +47,7 @@ import com.bridge.personal.wear.MainActivity
 import com.bridge.personal.wear.alarms.AlarmScheduler
 import com.bridge.personal.wear.health.HealthQueueStore
 import com.bridge.personal.wear.health.HealthSampleEntity
+import com.bridge.personal.wear.health.OffBodyMonitor
 import com.bridge.personal.wear.health.SamsungSensorManager
 import com.bridge.personal.wear.health.WearHealthManager
 import com.bridge.personal.wear.photos.PhotoReceiver
@@ -110,6 +111,7 @@ class BridgeForegroundService : Service() {
     private lateinit var photoReceiver: PhotoReceiver
     private lateinit var healthQueue: HealthQueueStore
     private lateinit var healthManager: WearHealthManager
+    private lateinit var offBodyMonitor: OffBodyMonitor
     lateinit var samsungSensorManager: SamsungSensorManager
         private set
 
@@ -166,7 +168,7 @@ class BridgeForegroundService : Service() {
     private val smartAutomationRunnable = object : Runnable {
         override fun run() {
             evaluateSmartAutomations()
-            mainHandler.postDelayed(this, 120_000L)
+            mainHandler.postDelayed(this, 600_000L)
         }
     }
     private val automationWakeReceiver = object : BroadcastReceiver() {
@@ -260,6 +262,19 @@ class BridgeForegroundService : Service() {
             onStatusChanged = { statusBytes -> sendL2capPacket(PacketType.SENSOR_STATUS, statusBytes) }
         )
         samsungSensorManager.ecoModeEnabled = DeviceControlHandler.isEcoMode(this)
+        healthManager.workoutSweatMlProvider = { samsungSensorManager.lastCompletedWorkoutSweatMl }
+
+        offBodyMonitor = OffBodyMonitor(this) { onWrist ->
+            handleOffBodyChanged(onWrist)
+        }
+        offBodyMonitor.start()
+        samsungSensorManager.isOnWristProvider = { offBodyMonitor.isOnWrist }
+        samsungSensorManager.onSleepStateChanged = { sleeping, _ ->
+            handleBedtimeDim(sleeping)
+            if (!sleeping) {
+                WatchTileStore.requestAllTileUpdates(this)
+            }
+        }
 
         ancsClient = AncsClient(
             onNotificationAdded = { notif ->
@@ -331,6 +346,7 @@ class BridgeForegroundService : Service() {
         try { unregisterReceiver(automationWakeReceiver) } catch (_: Exception) {}
         stopFindWatch()
         stopAdvertising()
+        offBodyMonitor.stop()
         healthManager.stopPassiveMonitoring()
         samsungSensorManager.disconnect()
         l2capServer?.stop()
@@ -453,10 +469,50 @@ class BridgeForegroundService : Service() {
         return plugged != 0
     }
 
+    private fun handleOffBodyChanged(onWrist: Boolean) {
+        if (!onWrist) {
+            if (samsungSensorManager.isSleepTracking.value) {
+                samsungSensorManager.stopSleepTracking(manual = false)
+            }
+            if (samsungSensorManager.measureState.value.activeSensor == "Пот") {
+                samsungSensorManager.stopActiveMeasurement()
+            }
+            if (BridgeRepository.isWorkoutActive.value) {
+                stopWorkout(measureRecovery = false)
+            }
+        } else {
+            evaluateSmartAutomations()
+        }
+    }
+
+    private fun handleBedtimeDim(sleeping: Boolean) {
+        if (!android.provider.Settings.System.canWrite(this)) return
+        val prefs = getSharedPreferences("bridge_device_prefs", Context.MODE_PRIVATE)
+        if (sleeping) {
+            val current = runCatching {
+                android.provider.Settings.System.getInt(contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS)
+            }.getOrDefault(-1)
+            if (current > 20) {
+                prefs.edit().putInt("pre_sleep_brightness", current).apply()
+                runCatching {
+                    android.provider.Settings.System.putInt(contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS, 15)
+                }
+            }
+        } else {
+            val saved = prefs.getInt("pre_sleep_brightness", -1)
+            if (saved > 0) {
+                prefs.edit().remove("pre_sleep_brightness").apply()
+                runCatching {
+                    android.provider.Settings.System.putInt(contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS, saved)
+                }
+            }
+        }
+    }
+
     private fun evaluateSmartAutomations() {
         val now = System.currentTimeMillis()
         val charging = isWatchCharging()
-        if (charging) {
+        if (charging || !offBodyMonitor.isOnWrist) {
             if (samsungSensorManager.isSleepTracking.value) {
                 samsungSensorManager.stopSleepTracking(manual = false)
             }
@@ -471,6 +527,7 @@ class BridgeForegroundService : Service() {
         if (isLowBattery()) return
 
         if (BridgeRepository.isWorkoutActive.value) {
+            healthManager.checkAutoPause(now)
             val idleMs = now - BridgeRepository.lastStepActivityMs
             if (isAutoWorkout && idleMs >= 5 * 60_000L) {
                 stopWorkout()
@@ -750,6 +807,19 @@ class BridgeForegroundService : Service() {
             PacketType.DEVICE_CONTROL -> {
                 val statusBytes = DeviceControlHandler.handleCommand(this, frame.payload)
                 samsungSensorManager.ecoModeEnabled = DeviceControlHandler.isEcoMode(this)
+        healthManager.workoutSweatMlProvider = { samsungSensorManager.lastCompletedWorkoutSweatMl }
+
+        offBodyMonitor = OffBodyMonitor(this) { onWrist ->
+            handleOffBodyChanged(onWrist)
+        }
+        offBodyMonitor.start()
+        samsungSensorManager.isOnWristProvider = { offBodyMonitor.isOnWrist }
+        samsungSensorManager.onSleepStateChanged = { sleeping, _ ->
+            handleBedtimeDim(sleeping)
+            if (!sleeping) {
+                WatchTileStore.requestAllTileUpdates(this)
+            }
+        }
                 sendL2capPacket(PacketType.DEVICE_STATUS, statusBytes)
             }
             PacketType.USER_PROFILE -> {

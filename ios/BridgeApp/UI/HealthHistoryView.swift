@@ -58,10 +58,39 @@ struct HealthHistoryView: View {
                         color: qualityColor(snap.avgSleepQuality)
                     )
                     statPill(
-                        title: "Ночей",
-                        value: "\(nightsCount)",
-                        color: .purple
+                        title: "Долг сна",
+                        value: snap.sleepDebtMinutes > 0 ? "\(snap.sleepDebtMinutes / 60)ч \(snap.sleepDebtMinutes % 60)м" : "0м",
+                        color: snap.sleepDebtMinutes > 120 ? .orange : .green
                     )
+                }
+
+                if let stages = snap.latestSleepStages {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Фазы последней ночи")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        GeometryReader { geo in
+                            HStack(spacing: 2) {
+                                RoundedRectangle(cornerRadius: 3).fill(Color.indigo)
+                                    .frame(width: max(geo.size.width * stages.deepPct, 4))
+                                RoundedRectangle(cornerRadius: 3).fill(Color.cyan)
+                                    .frame(width: max(geo.size.width * stages.lightPct, 4))
+                                RoundedRectangle(cornerRadius: 3).fill(Color.purple)
+                                    .frame(width: max(geo.size.width * stages.remPct, 4))
+                                RoundedRectangle(cornerRadius: 3).fill(Color.orange)
+                                    .frame(width: max(geo.size.width * stages.awakePct, 4))
+                            }
+                        }
+                        .frame(height: 8)
+                        HStack(spacing: 10) {
+                            Text("Глуб \(Int(stages.deepPct * 100))%").foregroundStyle(.indigo)
+                            Text("Лёгк \(Int(stages.lightPct * 100))%").foregroundStyle(.cyan)
+                            Text("REM \(Int(stages.remPct * 100))%").foregroundStyle(.purple)
+                            Text("Бодр \(Int(stages.awakePct * 100))%").foregroundStyle(.orange)
+                        }
+                        .font(.caption2)
+                    }
+                    .padding(.top, 4)
                 }
             }
             .padding(18)

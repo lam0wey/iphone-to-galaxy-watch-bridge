@@ -35,7 +35,15 @@ data class WatchTileSnapshot(
     val waterGoalMl: Int = 2200,
     val stepsGoal: Int = 10000,
     val caloriesGoal: Int = 500,
-    val dayKey: String = ""
+    val dayKey: String = "",
+    val sleepDeepPct: Float = 0f,
+    val sleepLightPct: Float = 0f,
+    val sleepRemPct: Float = 0f,
+    val sleepAwakePct: Float = 0f,
+    val lastWorkoutType: String = "",
+    val lastWorkoutMins: Int = 0,
+    val lastWorkoutKcal: Int = 0,
+    val lastWorkoutAvgHr: Int = 0
 )
 
 object WatchTileStore {
@@ -86,7 +94,15 @@ object WatchTileStore {
             waterGoalMl = obj.optInt("waterGoalMl", existing.waterGoalMl).coerceAtLeast(500),
             stepsGoal = obj.optInt("stepsGoal", existing.stepsGoal).coerceAtLeast(1000),
             caloriesGoal = obj.optInt("caloriesGoal", existing.caloriesGoal).coerceAtLeast(100),
-            dayKey = obj.optString("dayKey", existing.dayKey).ifBlank { currentDayKey() }
+            dayKey = obj.optString("dayKey", existing.dayKey).ifBlank { currentDayKey() },
+            sleepDeepPct = obj.optDouble("sleepDeepPct", existing.sleepDeepPct.toDouble()).toFloat().coerceIn(0f, 1f),
+            sleepLightPct = obj.optDouble("sleepLightPct", existing.sleepLightPct.toDouble()).toFloat().coerceIn(0f, 1f),
+            sleepRemPct = obj.optDouble("sleepRemPct", existing.sleepRemPct.toDouble()).toFloat().coerceIn(0f, 1f),
+            sleepAwakePct = obj.optDouble("sleepAwakePct", existing.sleepAwakePct.toDouble()).toFloat().coerceIn(0f, 1f),
+            lastWorkoutType = obj.optString("lastWorkoutType", existing.lastWorkoutType),
+            lastWorkoutMins = obj.optInt("lastWorkoutMins", existing.lastWorkoutMins),
+            lastWorkoutKcal = obj.optInt("lastWorkoutKcal", existing.lastWorkoutKcal),
+            lastWorkoutAvgHr = obj.optInt("lastWorkoutAvgHr", existing.lastWorkoutAvgHr)
         )
     }
 
@@ -171,6 +187,7 @@ object WatchTileStore {
         runCatching { updater.requestUpdate(RecoverySleepTileService::class.java) }
         runCatching { updater.requestUpdate(CardioTileService::class.java) }
         runCatching { updater.requestUpdate(ActivityWaterTileService::class.java) }
+        runCatching { updater.requestUpdate(WorkoutsTileService::class.java) }
     }
 
     private fun loadRawSnapshot(prefs: android.content.SharedPreferences): WatchTileSnapshot {
@@ -198,6 +215,14 @@ object WatchTileStore {
         put("stepsGoal", s.stepsGoal)
         put("caloriesGoal", s.caloriesGoal)
         put("dayKey", s.dayKey.ifBlank { currentDayKey() })
+        put("sleepDeepPct", s.sleepDeepPct.toDouble())
+        put("sleepLightPct", s.sleepLightPct.toDouble())
+        put("sleepRemPct", s.sleepRemPct.toDouble())
+        put("sleepAwakePct", s.sleepAwakePct.toDouble())
+        put("lastWorkoutType", s.lastWorkoutType)
+        put("lastWorkoutMins", s.lastWorkoutMins)
+        put("lastWorkoutKcal", s.lastWorkoutKcal)
+        put("lastWorkoutAvgHr", s.lastWorkoutAvgHr)
         val arr = JSONArray()
         s.vitalsItems.forEach { v ->
             arr.put(

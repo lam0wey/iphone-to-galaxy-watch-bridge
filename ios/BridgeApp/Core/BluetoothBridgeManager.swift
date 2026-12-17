@@ -801,10 +801,14 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
                     }
                 }
                 lastSyncDate = Date()
+                let hasSleep = batch.samples.contains(where: { $0.metric == "sleep" })
                 healthKit.ingestBatch(batch.samples) { [weak self] ackIds in
                     self?.sendJsonFrame(type: .healthAck, dict: ["syncIds": ackIds])
                     if batch.samples.count < 50 {
                         self?.syncHealthSummaryToWatch()
+                    }
+                    if hasSleep {
+                        self?.postMorningReadinessIfNeeded()
                     }
                 }
                 log("Synced \(batch.samples.count) health samples")
@@ -987,6 +991,23 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
 
     private func requestLocalNotificationPermission() {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    private func postMorningReadinessIfNeeded() {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy_MM_dd"
+        let today = df.string(from: Date())
+        let key = "bridge_morning_brief_day"
+        if UserDefaults.standard.string(forKey: key) == today { return }
+        UserDefaults.standard.set(today, forKey: key)
+        let snap = healthKit.analytics
+        let mins = healthKit.extended.sleepMinutes
+        let sleepStr = mins > 0 ? "\(mins / 60)ч \(mins % 60)м" : "—"
+        let vitalsStr = snap.vitalsOutOfRangeCount > 0 ? "\(snap.vitalsOutOfRangeCount) вне нормы" : "в норме"
+        postLocalNotification(
+            title: "Утренний отчёт",
+            body: "Сон \(sleepStr) • Готовность \(snap.energyScore) • Показатели \(vitalsStr)"
+        )
     }
 
     private func postLocalNotification(title: String, body: String) {
