@@ -23,12 +23,17 @@ Smartwatches and smartphones from different ecosystems are artificially walled o
 
 <table>
   <tr>
-    <td align="center"><b>iPhone — Dashboard</b><br><img src="assets/screenshots/studio-ios-dashboard.jpg" width="240" /></td>
-    <td align="center"><b>iPhone — Watch Face Studio</b><br><img src="assets/screenshots/studio-ios-watchface.jpg" width="240" /></td>
+    <td align="center"><b>iPhone — Watch & L2CAP</b><br><img src="assets/screenshots/app-ios-watch.jpg" width="200" /></td>
+    <td align="center"><b>iPhone — Watch Face Studio</b><br><img src="assets/screenshots/app-ios-watchface.jpg" width="200" /></td>
+    <td align="center"><b>iPhone — Health & Analytics</b><br><img src="assets/screenshots/app-ios-health.jpg" width="200" /></td>
   </tr>
   <tr>
-    <td align="center"><b>Galaxy Watch 7 — Bridge Watch</b><br><img src="assets/screenshots/studio-watch-app.jpg" width="240" /></td>
-    <td align="center"><b>Galaxy Watch 7 — Bridge Studio (WFF v2)</b><br><img src="assets/screenshots/studio-watch-face.jpg" width="240" /></td>
+    <td align="center"><b>iPhone — ECG & Body Composition</b><br><img src="assets/screenshots/app-ios-bioactive.jpg" width="200" /></td>
+    <td align="center"><b>iPhone — Offline Photo Transfer</b><br><img src="assets/screenshots/app-ios-photos.jpg" width="200" /></td>
+    <td align="center"><b>iPhone — Controls & Backups</b><br><img src="assets/screenshots/app-ios-controls.jpg" width="200" /></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="3"><b>Galaxy Watch 7 — Bridge Watch</b><br><img src="assets/screenshots/app-watch-home.png" width="260" /></td>
   </tr>
 </table>
 

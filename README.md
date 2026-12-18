@@ -23,12 +23,17 @@
 
 <table>
   <tr>
-    <td align="center"><b>iPhone — Главная</b><br><img src="assets/screenshots/studio-ios-dashboard.jpg" width="240" /></td>
-    <td align="center"><b>iPhone — Конструктор циферблатов</b><br><img src="assets/screenshots/studio-ios-watchface.jpg" width="240" /></td>
+    <td align="center"><b>iPhone — Часы и L2CAP</b><br><img src="assets/screenshots/app-ios-watch.jpg" width="200" /></td>
+    <td align="center"><b>iPhone — Конструктор циферблатов</b><br><img src="assets/screenshots/app-ios-watchface.jpg" width="200" /></td>
+    <td align="center"><b>iPhone — Здоровье и аналитика</b><br><img src="assets/screenshots/app-ios-health.jpg" width="200" /></td>
   </tr>
   <tr>
-    <td align="center"><b>Galaxy Watch 7 — Bridge Watch</b><br><img src="assets/screenshots/studio-watch-app.jpg" width="240" /></td>
-    <td align="center"><b>Galaxy Watch 7 — Bridge Studio (WFF v2)</b><br><img src="assets/screenshots/studio-watch-face.jpg" width="240" /></td>
+    <td align="center"><b>iPhone — ЭКГ и Состав тела (BIA)</b><br><img src="assets/screenshots/app-ios-bioactive.jpg" width="200" /></td>
+    <td align="center"><b>iPhone — Передача фото</b><br><img src="assets/screenshots/app-ios-photos.jpg" width="200" /></td>
+    <td align="center"><b>iPhone — Управление и бэкапы</b><br><img src="assets/screenshots/app-ios-controls.jpg" width="200" /></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="3"><b>Galaxy Watch 7 — Bridge Watch</b><br><img src="assets/screenshots/app-watch-home.png" width="260" /></td>
   </tr>
 </table>
 
