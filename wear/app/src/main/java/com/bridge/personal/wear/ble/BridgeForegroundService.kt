@@ -649,6 +649,11 @@ class BridgeForegroundService : Service() {
         sendL2capPacket(PacketType.MUTE_RULE, json.toByteArray(Charsets.UTF_8))
     }
 
+    fun sendCameraControl(action: String) {
+        val json = JSONObject().put("action", action).toString().toByteArray(Charsets.UTF_8)
+        sendL2capPacket(PacketType.CAMERA_CONTROL, json)
+    }
+
     fun muteAppFromWatch(bundleId: String) = muteAppTemporarilyFromWatch(bundleId, 3_600_000L)
 
     fun muteAppTemporarilyFromWatch(bundleId: String, durationMs: Long = 3_600_000L) {
@@ -923,6 +928,9 @@ class BridgeForegroundService : Service() {
             PacketType.QR_WALLET_SYNC -> {
                 getSharedPreferences("bridge_lifestyle", Context.MODE_PRIVATE)
                     .edit().putString("qr_wallet_json", String(frame.payload, Charsets.UTF_8)).apply()
+            }
+            PacketType.CAMERA_PREVIEW_FRAME -> {
+                BridgeRepository.setCameraPreviewJpeg(frame.payload)
             }
             PacketType.WATCHFACE_CONFIG -> {
                 val obj = JSONObject(String(frame.payload, Charsets.UTF_8))
