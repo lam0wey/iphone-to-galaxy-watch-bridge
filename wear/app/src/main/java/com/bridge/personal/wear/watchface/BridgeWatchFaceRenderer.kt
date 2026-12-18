@@ -392,8 +392,8 @@ object BridgeWatchFaceRenderer {
         val snap = WatchTileStore.load(context)
         return when (key) {
             "date" -> zdt.format(DateTimeFormatter.ofPattern("EEE, d MMM", Locale("ru")))
-            "steps" -> "${snap.steps} ш"
-            "hr" -> if (snap.lastHr > 0) "♥ ${snap.lastHr}" else "♥ —"
+            "steps" -> "${snap.totalSteps} ш"
+            "hr" -> if (snap.latestHrBpm > 0) "♥ ${snap.latestHrBpm}" else "♥ —"
             "watch_bat" -> {
                 val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
                 val pct = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1

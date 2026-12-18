@@ -999,7 +999,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
         sendFrame(type: type, payload: data)
     }
 
-    private func sendFrame(type: BridgePacketType, payload: Data) {
+    func sendFrame(type: BridgePacketType, payload: Data) {
         let encoded = L2capFraming.encode(type: type, payload: payload)
         l2capWriteQueue.async { [weak self] in
             self?.writeL2capSync(encoded)

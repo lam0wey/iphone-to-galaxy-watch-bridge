@@ -137,7 +137,7 @@ extension BluetoothBridgeManager {
 
     func sendWatchFaceConfigToWatch() {
         guard let data = try? JSONEncoder().encode(watchFaceConfig) else { return }
-        sendL2capPacket(type: .watchFaceConfig, payload: data)
+        sendFrame(type: .watchFaceConfig, payload: data)
     }
 }
 
@@ -561,9 +561,9 @@ struct WatchFaceStudioView: View {
             df.dateFormat = "EEE, d MMM"
             return df.string(from: date)
         case .steps:
-            return "\(Int(bridge.healthKit.localSummary.steps)) ш"
+            return "\(bridge.healthKit.todaySummary.totalSteps) ш"
         case .hr:
-            let hr = Int(bridge.healthKit.localSummary.heartRate)
+            let hr = bridge.healthKit.extended.latestHeartRate
             return hr > 0 ? "♥ \(hr)" : "♥ —"
         case .watchBat:
             return bridge.watchBatteryPercent >= 0 ? "⌚ \(bridge.watchBatteryPercent)%" : "⌚ —"

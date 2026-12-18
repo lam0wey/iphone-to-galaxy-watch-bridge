@@ -7,7 +7,7 @@ package com.bridge.personal.wear.ble
  */
 object OtpCodeParser {
     private val contextRegex = Regex(
-        """\b(code|код|otp|verification|подтверждения|пароль|pin|пин)\b""",
+        """(?<!\p{L})(code|код|otp|verification|подтверждения|пароль|pin|пин)(?!\p{L})""",
         RegexOption.IGNORE_CASE
     )
     private val codeRegex = Regex("""(?<![\d.,+\-])(\d{4,6})(?![\d.,\-])""")
