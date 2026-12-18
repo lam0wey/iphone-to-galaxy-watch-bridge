@@ -1551,13 +1551,6 @@ extension BluetoothBridgeManager: CBCentralManagerDelegate {
             }
         case .poweredOff:
             status = .bluetoothOff
-        case .cameraControl:
-            if let obj = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any],
-               let action = obj["action"] as? String {
-                DispatchQueue.main.async { [weak self] in
-                    self?.onCameraControlCommand?(action)
-                }
-            }
         default:
             status = .idle
         }
@@ -1733,14 +1726,7 @@ extension BluetoothBridgeManager: CBPeripheralDelegate {
                 if !l2capReady && !isOpeningL2cap {
                     scheduleL2capPsmRead(after: 0.6)
                 }
-            case .cameraControl:
-            if let obj = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any],
-               let action = obj["action"] as? String {
-                DispatchQueue.main.async { [weak self] in
-                    self?.onCameraControlCommand?(action)
-                }
-            }
-        default:
+            default:
                 break
             }
         }
@@ -1777,14 +1763,7 @@ extension BluetoothBridgeManager: CBPeripheralDelegate {
                     scheduleL2capPsmRead(after: 0.3)
                     scheduleHandshakeWatchdog(for: peripheral)
                 }
-            case .cameraControl:
-            if let obj = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any],
-               let action = obj["action"] as? String {
-                DispatchQueue.main.async { [weak self] in
-                    self?.onCameraControlCommand?(action)
-                }
-            }
-        default:
+            default:
                 break
             }
         }
