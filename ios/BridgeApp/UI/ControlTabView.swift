@@ -14,6 +14,7 @@ struct ControlTabView: View {
     @State private var exportBackupURL: URL?
     @State private var showShareSheet = false
     @State private var showDiagnostics = false
+    @State private var showOnboarding = false
 
     private let weekdays: [(title: String, bit: Int)] = [
         ("Пн", 1 << 1),
@@ -45,6 +46,7 @@ struct ControlTabView: View {
                 VStack(spacing: 16) {
                     ecoModeCard
                     backgroundKeepAliveCard
+                    onboardingButtonCard
                     diagnosticsButtonCard
                     backupCard
                     alarmsCard
@@ -77,27 +79,53 @@ struct ControlTabView: View {
             .sheet(isPresented: $showDiagnostics) {
                 BridgeDiagnosticsView(bridge: bridge)
             }
+            .sheet(isPresented: $showOnboarding) {
+                OnboardingChecklistView(bridge: bridge)
+            }
         }
     }
 
     private var ecoModeCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Toggle(isOn: Binding(
-                get: { bridge.watchEcoMode },
-                set: { bridge.setWatchEcoMode($0) }
-            )) {
-                Label("Эко-режим часов", systemImage: "leaf.fill")
-                    .font(.headline)
-                    .foregroundStyle(.green)
-            }
-            .tint(.green)
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Пресет автономности", systemImage: "leaf.fill")
+                .font(.headline)
+                .foregroundStyle(.green)
 
-            Text("Отключает ночной SpO2, авто-распознавание тренировок и напоминания о разминке; синхронизация каждые 15 минут.")
+            Picker("Пресет", selection: Binding(
+                get: { bridge.powerPreset },
+                set: { bridge.setPowerPreset($0) }
+            )) {
+                Text("Эко (~3д)").tag("eco")
+                Text("Баланс (~2д)").tag("balanced")
+                Text("Максимум (~1.5д)").tag("max")
+            }
+            .pickerStyle(.segmented)
+
+            Text("Эко отключает ночной SpO2 и авто-тренировки (синк 15 мин). Баланс — оптимальный режим. Максимум — частые замеры.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
         .padding(16)
         .liquidGlass(cornerRadius: 22)
+    }
+
+    private var onboardingButtonCard: some View {
+        Button {
+            showOnboarding = true
+        } label: {
+            HStack {
+                Label("Чек-лист настройки и прав", systemImage: "checklist")
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(16)
+            .liquidGlass(cornerRadius: 22)
+        }
+        .buttonStyle(.plain)
     }
 
     private var backgroundKeepAliveCard: some View {

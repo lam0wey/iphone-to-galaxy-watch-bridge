@@ -19,3 +19,21 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1"
+    dependencies:
+      - target: BridgeWidgetExtension
+  BridgeWidgetExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: BridgeWidget
+      - path: BridgeApp/Core/AppGroupStore.swift
+      - path: BridgeApp/Core/BridgeAppIntents.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.bridge.personal.ios.widget
+        INFOPLIST_FILE: BridgeWidget/Info.plist
+        CODE_SIGN_ENTITLEMENTS: BridgeWidget/BridgeWidget.entitlements
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.9"
+        TARGETED_DEVICE_FAMILY: "1"

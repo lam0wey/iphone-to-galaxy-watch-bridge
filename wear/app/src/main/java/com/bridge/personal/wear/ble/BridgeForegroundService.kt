@@ -889,6 +889,27 @@ class BridgeForegroundService : Service() {
                     Log.i(TAG, "Sent stored backup to iPhone (${backup.size} bytes)")
                 }
             }
+            PacketType.POWER_PRESET -> {
+                val preset = JSONObject(String(frame.payload, Charsets.UTF_8)).optString("preset", "balanced")
+                val eco = preset == "eco"
+                samsungSensorManager.ecoModeEnabled = eco
+                DeviceControlHandler.handleCommand(this, JSONObject().put("action", "setEcoMode").put("value", eco).toString().toByteArray(Charsets.UTF_8))
+                Log.i(TAG, "Applied power preset: $preset")
+            }
+            PacketType.FOCUS_DND_SYNC -> {
+                val obj = JSONObject(String(frame.payload, Charsets.UTF_8))
+                val dnd = obj.optBoolean("dndEnabled", false)
+                val bedtimeDim = obj.optBoolean("bedtimeDim", false)
+                handleBedtimeDim(bedtimeDim || dnd)
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                if (nm.isNotificationPolicyAccessGranted) {
+                    nm.setInterruptionFilter(
+                        if (dnd) NotificationManager.INTERRUPTION_FILTER_PRIORITY
+                        else NotificationManager.INTERRUPTION_FILTER_ALL
+                    )
+                }
+                Log.i(TAG, "Focus/DND sync: dnd=$dnd bedtimeDim=$bedtimeDim")
+            }
         }
     }
 

@@ -5,6 +5,7 @@ import CoreBluetooth
 import Foundation
 import UIKit
 import UserNotifications
+import WidgetKit
 
 enum BridgeConnectionStatus: String {
     case bluetoothOff = "Bluetooth выключен"
@@ -83,6 +84,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     @Published private(set) var watchSensorProgress: Int = 0
     @Published private(set) var watchSleepTracking: Bool = false
     @Published var watchEcoMode: Bool = UserDefaults.standard.bool(forKey: "bridge_watch_eco_mode")
+    @Published var powerPreset: String = UserDefaults.standard.string(forKey: "bridge_power_preset") ?? "balanced"
     @Published var backgroundKeepAliveEnabled: Bool = UserDefaults.standard.bool(forKey: "bridge_ios_bg_keep_alive")
     @Published private(set) var isFindingIphone: Bool = false
     @Published var lastBackupStatusText: String = ""
@@ -187,6 +189,32 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
         )
         if backgroundKeepAliveEnabled {
             startSilentKeepAlive()
+        }
+        NotificationCenter.default.addObserver(
+            forName: Notification.Name("BridgeApplyFocusDnd"),
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let dnd = note.userInfo?["dnd"] as? Bool ?? false
+            let dim = note.userInfo?["bedtimeDim"] as? Bool ?? true
+            self?.sendFocusDndSync(dndEnabled: dnd, bedtimeDim: dim)
+        }
+        NotificationCenter.default.addObserver(
+            forName: Notification.Name("BridgeApplyPowerPreset"),
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            if let preset = note.userInfo?["preset"] as? String {
+                self?.setPowerPreset(preset)
+            }
+        }
+        NotificationCenter.default.addObserver(
+            forName: Notification.Name("BridgeAddWater250"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.healthKit.addWater(deltaMl: 250)
+            self?.syncHealthSummaryToWatch()
         }
 
         centralManager = CBCentralManager(
@@ -450,6 +478,62 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
         log(enabled ? "Watch Eco Mode: ON" : "Watch Eco Mode: OFF")
     }
 
+    func setPowerPreset(_ preset: String) {
+        powerPreset = preset
+        UserDefaults.standard.set(preset, forKey: "bridge_power_preset")
+        let eco = (preset == "eco")
+        watchEcoMode = eco
+        UserDefaults.standard.set(eco, forKey: "bridge_watch_eco_mode")
+        sendJsonFrame(type: .powerPreset, dict: ["preset": preset])
+        log("Power preset: \(preset)")
+    }
+
+    func sendFocusDndSync(dndEnabled: Bool, bedtimeDim: Bool) {
+        sendJsonFrame(type: .focusDndSync, dict: ["dndEnabled": dndEnabled, "bedtimeDim": bedtimeDim])
+        log("Focus/DND sync: dnd=\(dndEnabled)")
+    }
+
+    private func updateWidgetSnapshot() {
+        let s = healthKit.todaySummary
+        let snap = WidgetSnapshot(
+            watchBattery: watchBatteryPercent,
+            watchCharging: watchIsCharging,
+            isConnected: status == .connected,
+            energyScore: s.energyScore,
+            sleepMinutes: s.sleepMinutes,
+            steps: s.totalSteps,
+            stepsGoal: s.stepsGoal,
+            calories: s.activeCalories,
+            caloriesGoal: s.caloriesGoal,
+            waterMl: healthKit.todayWaterMl,
+            waterGoalMl: s.waterGoalMl,
+            updatedAt: Date()
+        )
+        AppGroupStore.saveWidgetSnapshot(snap)
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    private func evaluateContextualReminders() {
+        let hour = Calendar.current.component(.hour, from: Date())
+        let df = DateFormatter()
+        df.dateFormat = "yyyy_MM_dd"
+        let today = df.string(from: Date())
+        if hour >= 21 && (1...20).contains(watchBatteryPercent) && !watchIsCharging {
+            let key = "bridge_evening_charge_remind_day"
+            if UserDefaults.standard.string(forKey: key) != today {
+                UserDefaults.standard.set(today, forKey: key)
+                postLocalNotification(title: "Зарядите часы перед сном", body: "Осталось \(watchBatteryPercent)% — поставьте Galaxy Watch 7 на зарядку на 15 минут.")
+            }
+        }
+        if (7...11).contains(hour) && watchIsCharging && watchBatteryPercent >= 90 {
+            let key = "bridge_morning_onwrist_remind_day"
+            if UserDefaults.standard.string(forKey: key) != today {
+                UserDefaults.standard.set(today, forKey: key)
+                postLocalNotification(title: "Часы заряжены", body: "Galaxy Watch 7 готовы (\(watchBatteryPercent)%) — можно надеть на руку.")
+            }
+        }
+    }
+
     func setBackgroundKeepAlive(_ enabled: Bool) {
         backgroundKeepAliveEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: "bridge_ios_bg_keep_alive")
@@ -537,6 +621,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
             guard let self, let data = try? JSONEncoder().encode(summary) else { return }
             self.sendFrame(type: .healthSummary, payload: data)
             self.lastSyncDate = Date()
+            self.updateWidgetSnapshot()
             self.log("Sent daily summary to Watch: \(summary.totalSteps) steps")
         }
     }
@@ -1035,6 +1120,8 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
                 } else if pct >= 25 || charging {
                     notifiedLowBattery = false
                 }
+                updateWidgetSnapshot()
+                evaluateContextualReminders()
             }
         case .findDevice:
             if let obj = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any] {
@@ -1258,6 +1345,32 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
         isFindingIphone = false
         if backgroundKeepAliveEnabled {
             startSilentKeepAlive()
+        }
+        NotificationCenter.default.addObserver(
+            forName: Notification.Name("BridgeApplyFocusDnd"),
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let dnd = note.userInfo?["dnd"] as? Bool ?? false
+            let dim = note.userInfo?["bedtimeDim"] as? Bool ?? true
+            self?.sendFocusDndSync(dndEnabled: dnd, bedtimeDim: dim)
+        }
+        NotificationCenter.default.addObserver(
+            forName: Notification.Name("BridgeApplyPowerPreset"),
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            if let preset = note.userInfo?["preset"] as? String {
+                self?.setPowerPreset(preset)
+            }
+        }
+        NotificationCenter.default.addObserver(
+            forName: Notification.Name("BridgeAddWater250"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.healthKit.addWater(deltaMl: 250)
+            self?.syncHealthSummaryToWatch()
         } else {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
