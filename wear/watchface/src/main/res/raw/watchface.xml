@@ -49,6 +49,14 @@
             </Complication>
         </ComplicationSlot>
 
+        <!-- Built-in subtle accent bezel ring -->
+        <PartDraw x="0" y="0" width="450" height="450" alpha="90">
+            <Variant mode="AMBIENT" target="alpha" value="0" />
+            <Ellipse x="14" y="14" width="422" height="422">
+                <Stroke color="[CONFIGURATION.accent_color]" thickness="4" />
+            </Ellipse>
+        </PartDraw>
+
         <!-- 5 Switchable Watch Face Layouts -->
         <ListConfiguration id="layout_style">
             <!-- 0: Modular Pro -->
@@ -56,12 +64,12 @@
                 <PartText x="95" y="74" width="260" height="34">
                     <Text align="CENTER" ellipsis="TRUE">
                         <Font family="SYNC_TO_DEVICE" size="20" weight="BOLD" color="[CONFIGURATION.accent_color]">
-                            <Template>%s<Parameter expression="[DAY_OF_WEEK_S] [DAY]" /></Template>
+                            <Template>%s %s<Parameter expression="[DAY_OF_WEEK_S]" /><Parameter expression="[DAY]" /></Template>
                         </Font>
                     </Text>
                 </PartText>
                 <DigitalClock x="45" y="138" width="360" height="110">
-                    <TimeText x="0" y="0" width="360" height="110" format="HH:mm" align="CENTER">
+                    <TimeText x="0" y="0" width="360" height="110" format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER">
                         <Font family="SYNC_TO_DEVICE" size="86" weight="BOLD" color="#FFFFFFFF" />
                     </TimeText>
                 </DigitalClock>
@@ -80,7 +88,7 @@
             <!-- 1: Numeric Duo -->
             <ListOption id="1">
                 <DigitalClock x="65" y="54" width="320" height="165">
-                    <TimeText x="0" y="0" width="320" height="165" format="HH" align="CENTER">
+                    <TimeText x="0" y="0" width="320" height="165" format="hh" hourFormat="SYNC_TO_DEVICE" align="CENTER">
                         <Font family="SYNC_TO_DEVICE" size="144" weight="BOLD" color="#FFFFFFFF" />
                     </TimeText>
                 </DigitalClock>
@@ -94,14 +102,14 @@
             <!-- 2: Minimal Clean -->
             <ListOption id="2">
                 <DigitalClock x="45" y="158" width="360" height="110">
-                    <TimeText x="0" y="0" width="360" height="110" format="HH:mm" align="CENTER">
+                    <TimeText x="0" y="0" width="360" height="110" format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER">
                         <Font family="SYNC_TO_DEVICE" size="92" weight="LIGHT" color="#FFFFFFFF" />
                     </TimeText>
                 </DigitalClock>
                 <PartText x="115" y="274" width="220" height="34">
                     <Text align="CENTER">
                         <Font family="SYNC_TO_DEVICE" size="20" weight="NORMAL" color="[CONFIGURATION.accent_color]">
-                            <Template>%s<Parameter expression="[DAY_OF_WEEK_S], [DAY] [MONTH_S]" /></Template>
+                            <Template>%s, %s %s<Parameter expression="[DAY_OF_WEEK_S]" /><Parameter expression="[DAY]" /><Parameter expression="[MONTH_S]" /></Template>
                         </Font>
                     </Text>
                 </PartText>
@@ -126,12 +134,12 @@
                 <PartText x="105" y="64" width="240" height="32">
                     <Text align="CENTER">
                         <Font family="SYNC_TO_DEVICE" size="18" weight="BOLD" color="[CONFIGURATION.accent_color]">
-                            <Template>%s<Parameter expression="[DAY_OF_WEEK_S] [DAY]/[MONTH]" /></Template>
+                            <Template>%s %s/%s<Parameter expression="[DAY_OF_WEEK_S]" /><Parameter expression="[DAY]" /><Parameter expression="[MONTH]" /></Template>
                         </Font>
                     </Text>
                 </PartText>
                 <DigitalClock x="45" y="132" width="360" height="100">
-                    <TimeText x="0" y="0" width="360" height="100" format="HH:mm" align="CENTER">
+                    <TimeText x="0" y="0" width="360" height="100" format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER">
                         <Font family="SYNC_TO_DEVICE" size="78" weight="BOLD" color="#FFFFFFFF" />
                     </TimeText>
                 </DigitalClock>
@@ -165,8 +173,13 @@
                 primaryProviderType="SHORT_TEXT"
                 defaultSystemProvider="WATCH_BATTERY"
                 defaultSystemProviderType="SHORT_TEXT" />
-            <BoundingRoundBox x="38" y="286" width="124" height="64" cornerRadiusX="20" cornerRadiusY="20" />
+            <BoundingRoundBox x="0" y="0" width="124" height="64" cornerRadius="20" />
             <Complication type="SHORT_TEXT">
+                <PartDraw x="0" y="0" width="124" height="64">
+                    <RoundRectangle x="0" y="0" width="124" height="64" cornerRadiusX="20" cornerRadiusY="20">
+                        <Fill color="#28FFFFFF" />
+                    </RoundRectangle>
+                </PartDraw>
                 <PartText x="0" y="6" width="124" height="22">
                     <Text align="CENTER" ellipsis="TRUE">
                         <Font family="SYNC_TO_DEVICE" size="13" weight="NORMAL" color="[CONFIGURATION.accent_color]">
@@ -183,6 +196,11 @@
                 </PartText>
             </Complication>
             <Complication type="RANGED_VALUE">
+                <PartDraw x="0" y="0" width="124" height="64">
+                    <RoundRectangle x="0" y="0" width="124" height="64" cornerRadiusX="20" cornerRadiusY="20">
+                        <Fill color="#28FFFFFF" />
+                    </RoundRectangle>
+                </PartDraw>
                 <PartText x="0" y="6" width="124" height="22">
                     <Text align="CENTER" ellipsis="TRUE">
                         <Font family="SYNC_TO_DEVICE" size="13" weight="NORMAL" color="[CONFIGURATION.accent_color]">
@@ -217,8 +235,13 @@
                 primaryProviderType="SHORT_TEXT"
                 defaultSystemProvider="STEP_COUNT"
                 defaultSystemProviderType="SHORT_TEXT" />
-            <BoundingRoundBox x="288" y="286" width="124" height="64" cornerRadiusX="20" cornerRadiusY="20" />
+            <BoundingRoundBox x="0" y="0" width="124" height="64" cornerRadius="20" />
             <Complication type="SHORT_TEXT">
+                <PartDraw x="0" y="0" width="124" height="64">
+                    <RoundRectangle x="0" y="0" width="124" height="64" cornerRadiusX="20" cornerRadiusY="20">
+                        <Fill color="#28FFFFFF" />
+                    </RoundRectangle>
+                </PartDraw>
                 <PartText x="0" y="6" width="124" height="22">
                     <Text align="CENTER" ellipsis="TRUE">
                         <Font family="SYNC_TO_DEVICE" size="13" weight="NORMAL" color="[CONFIGURATION.accent_color]">
@@ -235,6 +258,11 @@
                 </PartText>
             </Complication>
             <Complication type="RANGED_VALUE">
+                <PartDraw x="0" y="0" width="124" height="64">
+                    <RoundRectangle x="0" y="0" width="124" height="64" cornerRadiusX="20" cornerRadiusY="20">
+                        <Fill color="#28FFFFFF" />
+                    </RoundRectangle>
+                </PartDraw>
                 <PartText x="0" y="6" width="124" height="22">
                     <Text align="CENTER" ellipsis="TRUE">
                         <Font family="SYNC_TO_DEVICE" size="13" weight="NORMAL" color="[CONFIGURATION.accent_color]">
@@ -269,8 +297,13 @@
                 primaryProviderType="SHORT_TEXT"
                 defaultSystemProvider="DATE"
                 defaultSystemProviderType="SHORT_TEXT" />
-            <BoundingRoundBox x="163" y="344" width="124" height="64" cornerRadiusX="20" cornerRadiusY="20" />
+            <BoundingRoundBox x="0" y="0" width="124" height="64" cornerRadius="20" />
             <Complication type="SHORT_TEXT">
+                <PartDraw x="0" y="0" width="124" height="64">
+                    <RoundRectangle x="0" y="0" width="124" height="64" cornerRadiusX="20" cornerRadiusY="20">
+                        <Fill color="#28FFFFFF" />
+                    </RoundRectangle>
+                </PartDraw>
                 <PartText x="0" y="6" width="124" height="22">
                     <Text align="CENTER" ellipsis="TRUE">
                         <Font family="SYNC_TO_DEVICE" size="13" weight="NORMAL" color="[CONFIGURATION.accent_color]">
@@ -287,6 +320,11 @@
                 </PartText>
             </Complication>
             <Complication type="RANGED_VALUE">
+                <PartDraw x="0" y="0" width="124" height="64">
+                    <RoundRectangle x="0" y="0" width="124" height="64" cornerRadiusX="20" cornerRadiusY="20">
+                        <Fill color="#28FFFFFF" />
+                    </RoundRectangle>
+                </PartDraw>
                 <PartText x="0" y="6" width="124" height="22">
                     <Text align="CENTER" ellipsis="TRUE">
                         <Font family="SYNC_TO_DEVICE" size="13" weight="NORMAL" color="[CONFIGURATION.accent_color]">
