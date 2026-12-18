@@ -80,9 +80,8 @@ import com.bridge.personal.wear.ui.CameraViewfinderScreen
 import com.bridge.personal.wear.ui.GalleryScreen
 import com.bridge.personal.wear.ui.HealthScreen
 import com.bridge.personal.wear.ui.WatchColors
-import com.bridge.personal.wear.ui.WatchFaceScreen
 
-private enum class WatchTab { HOME, GALLERY, ALARMS, HEALTH, WATCHFACE, CAMERA }
+private enum class WatchTab { HOME, GALLERY, ALARMS, HEALTH, CAMERA }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -153,7 +152,6 @@ fun BridgeWatchApp() {
             when (currentTab) {
                 WatchTab.GALLERY -> GalleryScreen(onBack = { currentTab = WatchTab.HOME })
                 WatchTab.HEALTH -> HealthScreen(onBack = { currentTab = WatchTab.HOME })
-                WatchTab.WATCHFACE -> WatchFaceScreen(onBack = { currentTab = WatchTab.HOME })
                 WatchTab.CAMERA -> CameraViewfinderScreen(onBack = { currentTab = WatchTab.HOME })
                 WatchTab.ALARMS -> {
                     ScalingLazyColumn(
@@ -298,11 +296,6 @@ fun BridgeWatchApp() {
                                     )
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    DockIconButton(
-                                        icon = Icons.Rounded.Watch,
-                                        tint = Color(0xFF38BDF8),
-                                        onClick = { currentTab = WatchTab.WATCHFACE }
-                                    )
                                     DockIconButton(
                                         icon = Icons.Rounded.Alarm,
                                         tint = WatchColors.AccentAmber,
