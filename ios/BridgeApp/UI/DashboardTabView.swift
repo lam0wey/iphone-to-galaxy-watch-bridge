@@ -4,6 +4,7 @@ struct DashboardTabView: View {
     @ObservedObject var bridge: BluetoothBridgeManager
     @State private var findWatchActive = false
     @State private var showWatchFaceStudio = false
+    @State private var showCameraViewfinder = false
     @AppStorage("bridge_watch_brightness") private var watchBrightness: Double = 140
     @AppStorage("bridge_watch_timeout_ms") private var watchTimeoutMs: Int = 15000
 
@@ -13,6 +14,7 @@ struct DashboardTabView: View {
                 VStack(spacing: 16) {
                     watchHeroCard
                     watchFaceStudioCard
+                    cameraViewfinderCard
                     quickActionsGrid
                     hardwareCard
                 }
@@ -25,7 +27,39 @@ struct DashboardTabView: View {
             .sheet(isPresented: $showWatchFaceStudio) {
                 WatchFaceStudioView(bridge: bridge)
             }
+            .fullScreenCover(isPresented: $showCameraViewfinder) {
+                CameraViewfinderView(bridge: bridge)
+            }
         }
+    }
+
+    private var cameraViewfinderCard: some View {
+        Button {
+            showCameraViewfinder = true
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "camera.viewfinder")
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(.indigo)
+                    .frame(width: 44, height: 44)
+                    .background(Color.indigo.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Видоискатель камеры")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                    Text("Живое превью и спуск затвора с часов")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(16)
+            .liquidGlass(cornerRadius: 20)
+        }
+        .buttonStyle(.plain)
     }
 
     private var watchFaceStudioCard: some View {

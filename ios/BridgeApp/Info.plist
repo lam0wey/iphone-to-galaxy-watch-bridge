@@ -53,6 +53,8 @@
 	<string>Геопозиция используется для локального прогноза погоды Open-Meteo для часов.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Камера используется для режима видоискателя с предпросмотром на Galaxy Watch 7.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Для сохранения фотографий, сделанных через видоискатель Galaxy Watch 7.</string>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>

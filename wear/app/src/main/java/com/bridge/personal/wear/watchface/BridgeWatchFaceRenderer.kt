@@ -92,6 +92,10 @@ class BridgeWatchFaceRenderer {
             "numeric_duo" -> drawNumericDuo(canvas, cx, cy, radius, zdt, config, accent, typeface, topText, isAmbient)
             "solar_glow" -> drawSolarGlow(canvas, cx, cy, radius, zdt, config, accent, typeface, topText, leftText, rightText, isAmbient)
             "minimal_analog" -> drawMinimalAnalog(canvas, cx, cy, radius, zdt, config, accent, typeface, topText, leftText, rightText, isAmbient)
+            "chronograph" -> drawChronograph(canvas, cx, cy, radius, zdt, config, accent, typeface, topText, isAmbient)
+            "metropolitan" -> drawMetropolitan(canvas, cx, cy, radius, zdt, config, accent, typeface, topText, leftText, rightText, isAmbient)
+            "activity_rings" -> drawActivityRings(canvas, cx, cy, radius, zdt, config, accent, typeface, topText, snap, isAmbient)
+            "dashboard_pro" -> drawDashboardPro(canvas, cx, cy, radius, zdt, config, accent, typeface, topText, leftText, rightText, isAmbient)
             else -> drawModular(canvas, cx, cy, radius, zdt, config, accent, typeface, topText, leftText, rightText, isAmbient)
         }
 
@@ -405,7 +409,112 @@ class BridgeWatchFaceRenderer {
         }
     }
 
+    private fun drawChronograph(
+        canvas: Canvas, cx: Float, cy: Float, r: Float, zdt: ZonedDateTime,
+        cfg: WatchFaceConfig, accent: Int, tf: Typeface, topText: String, ambient: Boolean
+    ) {
+        if (!ambient) {
+            strokePaint.color = Color.argb(120, 148, 163, 184)
+            for (i in 0 until 60) {
+                val angle = Math.toRadians((i * 6 - 90).toDouble())
+                val inner = if (i % 5 == 0) r * 0.80f else r * 0.86f
+                strokePaint.strokeWidth = if (i % 5 == 0) r * 0.020f else r * 0.008f
+                canvas.drawLine(
+                    cx + (inner * cos(angle)).toFloat(), cy + (inner * sin(angle)).toFloat(),
+                    cx + (r * 0.92f * cos(angle)).toFloat(), cy + (r * 0.92f * sin(angle)).toFloat(),
+                    strokePaint
+                )
+            }
+            cardPaint.color = Color.argb(30, 255, 255, 255)
+            canvas.drawCircle(cx, cy + r * 0.42f, r * 0.22f, cardPaint)
+            textPaint.typeface = tf
+            textPaint.textSize = r * 0.11f
+            textPaint.color = accent
+            canvas.drawText(String.format(Locale.US, "%02d", zdt.second), cx, cy + r * 0.46f, textPaint)
+        }
+        drawAnalogSlotsAndHands(canvas, cx, cy, r, zdt, cfg, accent, tf, topText, "", "", ambient)
+    }
+
+    private fun drawMetropolitan(
+        canvas: Canvas, cx: Float, cy: Float, r: Float, zdt: ZonedDateTime,
+        cfg: WatchFaceConfig, accent: Int, tf: Typeface,
+        topText: String, leftText: String, rightText: String, ambient: Boolean
+    ) {
+        textPaint.typeface = Typeface.create(tf, Typeface.BOLD)
+        textPaint.textSize = r * 0.22f
+        textPaint.color = if (ambient) Color.GRAY else accent
+        canvas.drawText("12", cx, cy - r * 0.64f, textPaint)
+        canvas.drawText("6", cx, cy + r * 0.80f, textPaint)
+        canvas.drawText("9", cx - r * 0.72f, cy + r * 0.08f, textPaint)
+        canvas.drawText("3", cx + r * 0.72f, cy + r * 0.08f, textPaint)
+        drawAnalogSlotsAndHands(canvas, cx, cy, r, zdt, cfg, accent, tf, topText, leftText, rightText, ambient)
+    }
+
+    private fun drawActivityRings(
+        canvas: Canvas, cx: Float, cy: Float, r: Float, zdt: ZonedDateTime,
+        cfg: WatchFaceConfig, accent: Int, tf: Typeface,
+        topText: String, snap: WatchTileSnapshot?, ambient: Boolean
+    ) {
+        if (!ambient) {
+            val stepsPct = ((snap?.totalSteps ?: 0).toFloat() / (snap?.stepsGoal ?: 10000).coerceAtLeast(1000)).coerceIn(0.05f, 1f)
+            val kcalPct = ((snap?.activeCalories ?: 0).toFloat() / (snap?.caloriesGoal ?: 500).coerceAtLeast(100)).coerceIn(0.05f, 1f)
+            val waterPct = ((snap?.waterMl ?: 0).toFloat() / (snap?.waterGoalMl ?: 2200).coerceAtLeast(500)).coerceIn(0.05f, 1f)
+            val rings = listOf(
+                Triple(r * 0.86f, Color.parseColor("#FB7185"), stepsPct),
+                Triple(r * 0.74f, Color.parseColor("#A3E635"), kcalPct),
+                Triple(r * 0.62f, Color.parseColor("#38BDF8"), waterPct)
+            )
+            strokePaint.strokeCap = Paint.Cap.ROUND
+            strokePaint.strokeWidth = r * 0.055f
+            for ((rad, col, pct) in rings) {
+                reusableOval.set(cx - rad, cy - rad, cx + rad, cy + rad)
+                strokePaint.color = Color.argb(40, Color.red(col), Color.green(col), Color.blue(col))
+                canvas.drawArc(reusableOval, -90f, 360f, false, strokePaint)
+                strokePaint.color = col
+                canvas.drawArc(reusableOval, -90f, 360f * pct, false, strokePaint)
+            }
+        }
+        if (topText.isNotEmpty()) {
+            textPaint.typeface = tf
+            textPaint.textSize = r * 0.095f
+            textPaint.color = if (ambient) Color.GRAY else Color.WHITE
+            canvas.drawText(topText, cx, cy - r * 0.24f, textPaint)
+        }
+        val timeStr = formatTime(zdt, cfg.use24Hour, false)
+        textPaint.typeface = Typeface.create(tf, Typeface.BOLD)
+        textPaint.textSize = r * 0.34f * cfg.timeScale
+        textPaint.color = if (ambient) Color.LTGRAY else Color.WHITE
+        configureAmbientTextPaint(r, ambient)
+        canvas.drawText(timeStr, cx, cy + r * 0.14f, textPaint)
+        textPaint.style = Paint.Style.FILL
+    }
+
+    private fun drawDashboardPro(
+        canvas: Canvas, cx: Float, cy: Float, r: Float, zdt: ZonedDateTime,
+        cfg: WatchFaceConfig, accent: Int, tf: Typeface,
+        topText: String, leftText: String, rightText: String, ambient: Boolean
+    ) {
+        if (topText.isNotEmpty()) {
+            drawPill(canvas, cx, cy - r * 0.50f, r * 0.90f, r * 0.20f, topText, accent, tf, ambient)
+        }
+        val timeStr = formatTime(zdt, cfg.use24Hour, cfg.showSeconds && !ambient)
+        textPaint.typeface = Typeface.create(tf, Typeface.BOLD)
+        textPaint.textSize = r * 0.36f * cfg.timeScale
+        textPaint.color = if (ambient) Color.LTGRAY else accent
+        configureAmbientTextPaint(r, ambient)
+        canvas.drawText(timeStr, cx, cy + r * 0.04f, textPaint)
+        textPaint.style = Paint.Style.FILL
+        if (!ambient) {
+            if (leftText.isNotEmpty()) drawPill(canvas, cx - r * 0.35f, cy + r * 0.36f, r * 0.58f, r * 0.20f, leftText, accent, tf, false)
+            if (rightText.isNotEmpty()) drawPill(canvas, cx + r * 0.35f, cy + r * 0.36f, r * 0.58f, r * 0.20f, rightText, accent, tf, false)
+        }
+    }
+
     companion object {
+        val ALL_STYLES = listOf(
+            "modular", "california", "infograph", "numeric_duo", "solar_glow",
+            "minimal_analog", "chronograph", "metropolitan", "activity_rings", "dashboard_pro"
+        )
         private val DEFAULT_ACCENT = Color.parseColor("#38BDF8")
         private val COLOR_GRAPHITE = Color.parseColor("#10131A")
         private val COLOR_DEEP_BLUE = Color.parseColor("#091326")

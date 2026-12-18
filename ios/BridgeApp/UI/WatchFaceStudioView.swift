@@ -7,6 +7,10 @@ enum WatchFaceStyle: String, CaseIterable, Identifiable {
     case numericDuo = "numeric_duo"
     case solarGlow = "solar_glow"
     case minimalAnalog = "minimal_analog"
+    case chronograph
+    case metropolitan
+    case activityRings = "activity_rings"
+    case dashboardPro = "dashboard_pro"
 
     var id: String { rawValue }
     var title: String {
@@ -17,6 +21,10 @@ enum WatchFaceStyle: String, CaseIterable, Identifiable {
         case .numericDuo: return "Numerals Duo"
         case .solarGlow: return "Solar Glow"
         case .minimalAnalog: return "Classic"
+        case .chronograph: return "Chronograph"
+        case .metropolitan: return "Metropolitan"
+        case .activityRings: return "Activity Rings"
+        case .dashboardPro: return "Ultra Dash"
         }
     }
 }
@@ -203,7 +211,7 @@ struct WatchFaceStudioView: View {
             TimelineView(.periodic(from: .now, by: interval)) { ctx in
                 watchDialPreview(date: ctx.date)
             }
-            Text("На часах: долгое нажатие на экран → «Добавить циферблат» → Bridge Watch Face")
+            Text("На часах откройте Bridge Watch → кнопка «Циферблат» (изменения применяются мгновенно)")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -240,12 +248,32 @@ struct WatchFaceStudioView: View {
                     solarGlowPreview(date: date, accent: accent, design: fontDesign)
                 case .california:
                     analogPreview(date: date, accent: accent, design: fontDesign, california: true)
-                case .minimalAnalog:
+                case .minimalAnalog, .chronograph, .metropolitan:
                     analogPreview(date: date, accent: accent, design: fontDesign, california: false)
+                case .activityRings:
+                    activityRingsPreview(date: date, accent: accent, design: fontDesign)
+                case .dashboardPro:
+                    modularPreview(date: date, accent: accent, design: fontDesign)
                 }
             }
             .frame(width: 204, height: 204)
             .clipShape(Circle())
+        }
+    }
+
+    private func activityRingsPreview(date: Date, accent: Color, design: Font.Design) -> some View {
+        ZStack {
+            Circle().stroke(Color.pink.opacity(0.85), lineWidth: 6).padding(12)
+            Circle().stroke(Color.green.opacity(0.85), lineWidth: 6).padding(22)
+            Circle().stroke(Color.cyan.opacity(0.85), lineWidth: 6).padding(32)
+            VStack(spacing: 4) {
+                Text(slotText(draft.topSlot, date: date))
+                    .font(.system(size: 10, weight: .medium, design: design))
+                    .foregroundStyle(.white.opacity(0.8))
+                Text(formattedTime(date: date))
+                    .font(.system(size: 28 * draft.timeScale, weight: .bold, design: design))
+                    .foregroundStyle(.white)
+            }
         }
     }
 

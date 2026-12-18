@@ -74,11 +74,14 @@ import com.bridge.personal.wear.ble.BridgeRepository
 import com.bridge.personal.wear.ble.ConnectionState
 import com.bridge.personal.wear.ble.MediaState
 import com.bridge.personal.wear.ui.AppRegistry
+import androidx.compose.material.icons.rounded.Watch
+import com.bridge.personal.wear.ui.CameraViewfinderScreen
 import com.bridge.personal.wear.ui.GalleryScreen
 import com.bridge.personal.wear.ui.HealthScreen
 import com.bridge.personal.wear.ui.WatchColors
+import com.bridge.personal.wear.ui.WatchFaceScreen
 
-private enum class WatchTab { HOME, GALLERY, ALARMS, HEALTH }
+private enum class WatchTab { HOME, GALLERY, ALARMS, HEALTH, WATCHFACE, CAMERA }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -149,6 +152,8 @@ fun BridgeWatchApp() {
             when (currentTab) {
                 WatchTab.GALLERY -> GalleryScreen(onBack = { currentTab = WatchTab.HOME })
                 WatchTab.HEALTH -> HealthScreen(onBack = { currentTab = WatchTab.HOME })
+                WatchTab.WATCHFACE -> WatchFaceScreen(onBack = { currentTab = WatchTab.HOME })
+                WatchTab.CAMERA -> CameraViewfinderScreen(onBack = { currentTab = WatchTab.HOME })
                 WatchTab.ALARMS -> {
                     ScalingLazyColumn(
                         modifier = Modifier
@@ -288,10 +293,15 @@ fun BridgeWatchApp() {
                                     DockIconButton(
                                         icon = Icons.Rounded.CameraAlt,
                                         tint = Color.White,
-                                        onClick = { BridgeForegroundService.activeInstance?.triggerCameraShutter() }
+                                        onClick = { currentTab = WatchTab.CAMERA }
                                     )
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    DockIconButton(
+                                        icon = Icons.Rounded.Watch,
+                                        tint = Color(0xFF38BDF8),
+                                        onClick = { currentTab = WatchTab.WATCHFACE }
+                                    )
                                     DockIconButton(
                                         icon = Icons.Rounded.Alarm,
                                         tint = WatchColors.AccentAmber,
@@ -312,6 +322,79 @@ fun BridgeWatchApp() {
                                         background = if (muteAll) WatchColors.AccentRed else WatchColors.SurfaceCard,
                                         onClick = { BridgeForegroundService.activeInstance?.toggleMuteAllFromWatch() }
                                     )
+                                }
+                            }
+                        }
+
+                        item {
+                            var brightness by remember {
+                                mutableStateOf(
+                                    runCatching {
+                                        android.provider.Settings.System.getInt(
+                                            context.contentResolver,
+                                            android.provider.Settings.System.SCREEN_BRIGHTNESS
+                                        )
+                                    }.getOrDefault(140)
+                                )
+                            }
+                            val canWrite = android.provider.Settings.System.canWrite(context)
+                            Card(
+                                onClick = {
+                                    if (!canWrite) {
+                                        val i = Intent(android.provider.Settings.ACTION_MANAGE_WRITE_SETTINGS).apply {
+                                            data = android.net.Uri.parse("package:${context.packageName}")
+                                        }
+                                        context.startActivity(i)
+                                    }
+                                },
+                                backgroundPainter = CardDefaults.cardBackgroundPainter(
+                                    startBackgroundColor = WatchColors.SurfaceCard,
+                                    endBackgroundColor = WatchColors.SurfaceCard
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (canWrite) "Яркость ${(brightness * 100 / 255).coerceIn(5, 100)}%" else "Яркость (разрешить)",
+                                        color = Color.White,
+                                        fontSize = 11.sp
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            text = "−",
+                                            color = Color(0xFF38BDF8),
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(Color.White.copy(alpha = 0.12f))
+                                                .clickable {
+                                                    brightness = (brightness - 38).coerceIn(15, 255)
+                                                    val cmd = org.json.JSONObject().put("action", "setBrightness").put("value", brightness).toString().toByteArray()
+                                                    com.bridge.personal.wear.ble.DeviceControlHandler.handleCommand(context, cmd)
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                        Text(
+                                            text = "+",
+                                            color = Color(0xFF38BDF8),
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(Color.White.copy(alpha = 0.12f))
+                                                .clickable {
+                                                    brightness = (brightness + 38).coerceIn(15, 255)
+                                                    val cmd = org.json.JSONObject().put("action", "setBrightness").put("value", brightness).toString().toByteArray()
+                                                    com.bridge.personal.wear.ble.DeviceControlHandler.handleCommand(context, cmd)
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                    }
                                 }
                             }
                         }

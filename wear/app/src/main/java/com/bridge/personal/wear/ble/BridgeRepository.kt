@@ -76,6 +76,9 @@ object BridgeRepository {
     private val _activeOtpCode = MutableStateFlow<String?>(null)
     val activeOtpCode: StateFlow<String?> = _activeOtpCode.asStateFlow()
 
+    private val _cameraPreviewJpeg = MutableStateFlow<ByteArray?>(null)
+    val cameraPreviewJpeg: StateFlow<ByteArray?> = _cameraPreviewJpeg.asStateFlow()
+
     private val _clipboardText = MutableStateFlow<String>("")
     val clipboardText: StateFlow<String> = _clipboardText.asStateFlow()
 
@@ -148,6 +151,10 @@ object BridgeRepository {
 
     fun setActiveOtpCode(code: String?) {
         _activeOtpCode.value = code
+    }
+
+    fun setCameraPreviewJpeg(bytes: ByteArray?) {
+        _cameraPreviewJpeg.value = bytes
     }
 
     fun isMuted(bundleId: String): Boolean {
