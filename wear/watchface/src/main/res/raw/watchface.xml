@@ -40,7 +40,7 @@
                 primaryProvider="com.bridge.personal.wear/.complications.WatchFaceBackgroundComplicationService"
                 primaryProviderType="PHOTO_IMAGE"
                 defaultSystemProvider="EMPTY"
-                defaultSystemProviderType="EMPTY" />
+                defaultSystemProviderType="PHOTO_IMAGE" />
             <BoundingOval x="0" y="0" width="450" height="450" />
             <Complication type="PHOTO_IMAGE">
                 <PartImage x="0" y="0" width="450" height="450">
