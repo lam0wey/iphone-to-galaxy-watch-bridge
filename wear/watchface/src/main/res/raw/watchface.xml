@@ -49,14 +49,6 @@
             </Complication>
         </ComplicationSlot>
 
-        <!-- Built-in subtle hairline accent bezel ring -->
-        <PartDraw x="0" y="0" width="450" height="450" alpha="55">
-            <Variant mode="AMBIENT" target="alpha" value="0" />
-            <Ellipse x="10" y="10" width="430" height="430">
-                <Stroke color="[CONFIGURATION.accent_color]" thickness="2" />
-            </Ellipse>
-        </PartDraw>
-
         <!-- 5 Switchable Watch Face Layouts -->
         <ListConfiguration id="layout_style">
             <!-- 0: Modular Pro -->
