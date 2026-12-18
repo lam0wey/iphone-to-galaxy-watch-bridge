@@ -24,8 +24,8 @@ struct DailyRollupRecord: Codable, Identifiable {
 
 struct PeriodRollupRecord: Codable, Identifiable {
     let id: String // yyyy-MM
-    let periodStartMs: Int64
-    let periodEndMs: Int64
+    var periodStartMs: Int64
+    var periodEndMs: Int64
     var daysCount: Int
     var stepsAvg: Double
     var caloriesAvg: Double
@@ -200,6 +200,12 @@ enum HealthRollupService {
                 }
             }
             for (mKey, recs) in byMonth {
+                let hrs = recs.map(\.hrAvg).filter { $0 > 0 }
+                let hrvs = recs.map(\.hrvAvg).filter { $0 > 0 }
+                let minHr = recs.map(\.hrMin).filter { $0 > 0 }.min() ?? 0
+                let maxHr = recs.map(\.hrMax).max() ?? 0
+                let pStart = recs.map(\.dayStartMs).min() ?? 0
+                let pEnd = recs.map(\.dayStartMs).max() ?? 0
                 let batchCount = max(recs.count, 1)
                 let batchStepsAvg = recs.reduce(0.0) { $0 + $1.stepsSum } / Double(batchCount)
                 let batchCalAvg = recs.reduce(0.0) { $0 + $1.caloriesSum } / Double(batchCount)
