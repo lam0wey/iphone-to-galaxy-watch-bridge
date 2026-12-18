@@ -232,11 +232,9 @@ class WatchFaceBackgroundComplicationService : SuspendingComplicationDataSourceS
             val r = size * 0.5f
 
             val baseColor = when (cfg.theme) {
-                "midnight_blue" -> Color.rgb(7, 16, 36)
-                "emerald_dark" -> Color.rgb(5, 24, 18)
-                "sunset_dark" -> Color.rgb(30, 12, 16)
-                "slate_gray" -> Color.rgb(20, 24, 30)
-                "carbon_grid" -> Color.rgb(12, 13, 16)
+                "graphite" -> Color.rgb(15, 19, 26)
+                "deep_blue", "midnight_blue" -> Color.rgb(9, 19, 38)
+                "warm_obsidian", "obsidian" -> Color.rgb(23, 17, 16)
                 else -> Color.BLACK
             }
             val accent = runCatching { Color.parseColor(cfg.accentHex) }
@@ -248,21 +246,22 @@ class WatchFaceBackgroundComplicationService : SuspendingComplicationDataSourceS
             }
             canvas.drawRect(0f, 0f, size.toFloat(), size.toFloat(), bgPaint)
 
-            val glowAlpha = if (cfg.style == "solar_glow") 155 else 75
-            val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = RadialGradient(
-                    cx,
-                    if (cfg.style == "solar_glow") cy + r * 0.2f else cy,
-                    r * 0.95f,
-                    intArrayOf(
-                        Color.argb(glowAlpha, Color.red(accent), Color.green(accent), Color.blue(accent)),
-                        Color.argb(0, Color.red(accent), Color.green(accent), Color.blue(accent))
-                    ),
-                    floatArrayOf(0f, 1f),
-                    Shader.TileMode.CLAMP
-                )
+            if (cfg.style == "solar_glow") {
+                val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = RadialGradient(
+                        cx,
+                        cy + r * 0.2f,
+                        r * 0.95f,
+                        intArrayOf(
+                            Color.argb(155, Color.red(accent), Color.green(accent), Color.blue(accent)),
+                            Color.argb(0, Color.red(accent), Color.green(accent), Color.blue(accent))
+                        ),
+                        floatArrayOf(0f, 1f),
+                        Shader.TileMode.CLAMP
+                    )
+                }
+                canvas.drawCircle(cx, cy, r, glowPaint)
             }
-            canvas.drawCircle(cx, cy, r, glowPaint)
 
             val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
@@ -272,11 +271,11 @@ class WatchFaceBackgroundComplicationService : SuspendingComplicationDataSourceS
 
             when (cfg.style) {
                 "modular" -> {
-                    strokePaint.color = Color.argb(80, Color.red(accent), Color.green(accent), Color.blue(accent))
-                    strokePaint.strokeWidth = r * 0.025f
-                    canvas.drawCircle(cx, cy, r * 0.92f, strokePaint)
+                    strokePaint.color = Color.argb(110, Color.red(accent), Color.green(accent), Color.blue(accent))
+                    strokePaint.strokeWidth = r * 0.014f
+                    canvas.drawCircle(cx, cy, r * 0.91f, strokePaint)
                 }
-                "california", "minimal_analog", "metropolitan" -> {
+                "california", "minimal_analog", "metropolitan", "chronograph" -> {
                     for (i in 0 until 60) {
                         val angle = Math.toRadians((i * 6 - 90).toDouble())
                         val isMajor = i % 5 == 0
@@ -293,16 +292,6 @@ class WatchFaceBackgroundComplicationService : SuspendingComplicationDataSourceS
                         )
                     }
                 }
-                "chronograph" -> {
-                    strokePaint.color = Color.argb(120, Color.red(accent), Color.green(accent), Color.blue(accent))
-                    strokePaint.strokeWidth = r * 0.018f
-                    canvas.drawCircle(cx, cy, r * 0.93f, strokePaint)
-                    strokePaint.color = Color.argb(55, 255, 255, 255)
-                    strokePaint.strokeWidth = r * 0.01f
-                    canvas.drawCircle(cx - r * 0.34f, cy, r * 0.20f, strokePaint)
-                    canvas.drawCircle(cx + r * 0.34f, cy, r * 0.20f, strokePaint)
-                    canvas.drawCircle(cx, cy + r * 0.36f, r * 0.20f, strokePaint)
-                }
                 "infograph" -> {
                     oval.set(cx - r * 0.88f, cy - r * 0.88f, cx + r * 0.88f, cy + r * 0.88f)
                     strokePaint.color = Color.argb(45, 255, 255, 255)
@@ -317,28 +306,26 @@ class WatchFaceBackgroundComplicationService : SuspendingComplicationDataSourceS
                         Color.rgb(74, 222, 128),
                         accent
                     )
-                    val radii = floatArrayOf(r * 0.88f, r * 0.77f, r * 0.66f)
-                    val sweeps = floatArrayOf(255f, 220f, 190f)
-                    strokePaint.strokeWidth = r * 0.055f
+                    val radii = floatArrayOf(r * 0.90f, r * 0.80f, r * 0.70f)
+                    val sweeps = floatArrayOf(300f, 275f, 250f)
+                    strokePaint.strokeWidth = r * 0.048f
                     for (i in 0..2) {
                         oval.set(cx - radii[i], cy - radii[i], cx + radii[i], cy + radii[i])
-                        strokePaint.color = Color.argb(45, Color.red(colors[i]), Color.green(colors[i]), Color.blue(colors[i]))
+                        strokePaint.color = Color.argb(40, Color.red(colors[i]), Color.green(colors[i]), Color.blue(colors[i]))
                         canvas.drawArc(oval, 0f, 360f, false, strokePaint)
                         strokePaint.color = colors[i]
                         canvas.drawArc(oval, -90f, sweeps[i], false, strokePaint)
                     }
                 }
                 "dashboard_pro" -> {
-                    strokePaint.color = Color.argb(35, 255, 255, 255)
-                    strokePaint.strokeWidth = 2f
+                    strokePaint.color = Color.argb(95, Color.red(accent), Color.green(accent), Color.blue(accent))
+                    strokePaint.strokeWidth = r * 0.016f
                     canvas.drawCircle(cx, cy, r * 0.91f, strokePaint)
-                    canvas.drawLine(cx - r * 0.75f, cy, cx + r * 0.75f, cy, strokePaint)
-                    canvas.drawLine(cx, cy - r * 0.75f, cx, cy + r * 0.75f, strokePaint)
                 }
                 "numeric_duo" -> {
-                    strokePaint.color = Color.argb(95, Color.red(accent), Color.green(accent), Color.blue(accent))
+                    strokePaint.color = Color.argb(130, Color.red(accent), Color.green(accent), Color.blue(accent))
                     strokePaint.strokeWidth = r * 0.02f
-                    canvas.drawCircle(cx, cy, r * 0.94f, strokePaint)
+                    canvas.drawCircle(cx, cy, r * 0.93f, strokePaint)
                 }
             }
             return bmp

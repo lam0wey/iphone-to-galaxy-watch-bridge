@@ -211,7 +211,7 @@ struct WatchFaceStudioView: View {
             TimelineView(.periodic(from: .now, by: interval)) { ctx in
                 watchDialPreview(date: ctx.date)
             }
-            Text("На часах откройте Bridge Watch → кнопка «Циферблат» (изменения применяются мгновенно)")
+            Text("На часах выберите циферблат Bridge Studio. Тема, цвет и кольца применяются сразу; макет (Modular / Numerals Duo / Аналоговый) переключается на часах: долгий тап → Настроить.")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

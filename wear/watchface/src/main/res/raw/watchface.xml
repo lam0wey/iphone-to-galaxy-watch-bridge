@@ -148,39 +148,33 @@
             </ListOption>
         </ListConfiguration>
 
-        <!-- Slot 1: Left Circular Subdial (Default: iPhone Battery) -->
+        <!-- Slot 1: Left Floating Complication (Default: iPhone Battery) -->
         <ComplicationSlot
             slotId="1"
             name="slot_left"
             displayName="slot_left_name"
             isCustomizable="TRUE"
             supportedTypes="SHORT_TEXT RANGED_VALUE"
-            x="56"
-            y="274"
+            x="68"
+            y="278"
             width="90"
-            height="90">
+            height="54">
             <Variant mode="AMBIENT" target="alpha" value="180" />
             <DefaultProviderPolicy
                 primaryProvider="com.bridge.personal.wear/com.bridge.personal.wear.complications.IphoneBatteryComplicationService"
                 primaryProviderType="SHORT_TEXT"
                 defaultSystemProvider="WATCH_BATTERY"
                 defaultSystemProviderType="SHORT_TEXT" />
-            <BoundingOval x="0" y="0" width="90" height="90" />
+            <BoundingRoundBox x="0" y="0" width="90" height="54" cornerRadius="14" />
             <Complication type="SHORT_TEXT">
-                <PartDraw x="0" y="0" width="90" height="90">
-                    <Ellipse x="2" y="2" width="86" height="86">
-                        <Fill color="#12FFFFFF" />
-                        <Stroke color="#30FFFFFF" thickness="1.5" />
-                    </Ellipse>
-                </PartDraw>
-                <PartText x="0" y="20" width="90" height="20">
+                <PartText x="0" y="4" width="90" height="18">
                     <Text align="CENTER" ellipsis="TRUE">
                         <Font family="SYNC_TO_DEVICE" size="12" weight="NORMAL" color="[CONFIGURATION.accent_color]">
                             <Template>%s<Parameter expression="[COMPLICATION.TITLE]" /></Template>
                         </Font>
                     </Text>
                 </PartText>
-                <PartText x="0" y="40" width="90" height="30">
+                <PartText x="0" y="22" width="90" height="28">
                     <Text align="CENTER" ellipsis="TRUE">
                         <Font family="SYNC_TO_DEVICE" size="19" weight="BOLD" color="#FFFFFFFF">
                             <Template>%s<Parameter expression="[COMPLICATION.TEXT]" /></Template>
@@ -189,20 +183,14 @@
                 </PartText>
             </Complication>
             <Complication type="RANGED_VALUE">
-                <PartDraw x="0" y="0" width="90" height="90">
-                    <Ellipse x="2" y="2" width="86" height="86">
-                        <Fill color="#12FFFFFF" />
-                        <Stroke color="#30FFFFFF" thickness="1.5" />
-                    </Ellipse>
-                </PartDraw>
-                <PartText x="0" y="20" width="90" height="20">
+                <PartText x="0" y="4" width="90" height="18">
                     <Text align="CENTER" ellipsis="TRUE">
                         <Font family="SYNC_TO_DEVICE" size="12" weight="NORMAL" color="[CONFIGURATION.accent_color]">
                             <Template>%s<Parameter expression="[COMPLICATION.TITLE]" /></Template>
                         </Font>
                     </Text>
                 </PartText>
-                <PartText x="0" y="40" width="90" height="30">
+                <PartText x="0" y="22" width="90" height="28">
                     <Text align="CENTER" ellipsis="TRUE">
                         <Font family="SYNC_TO_DEVICE" size="19" weight="BOLD" color="#FFFFFFFF">
                             <Template>%s<Parameter expression="[COMPLICATION.TEXT]" /></Template>
@@ -212,39 +200,33 @@
             </Complication>
         </ComplicationSlot>
 
-        <!-- Slot 2: Right Circular Subdial (Default: Energy Score) -->
+        <!-- Slot 2: Right Floating Complication (Default: Energy Score) -->
         <ComplicationSlot
             slotId="2"
             name="slot_right"
             displayName="slot_right_name"
             isCustomizable="TRUE"
             supportedTypes="SHORT_TEXT RANGED_VALUE"
-            x="304"
-            y="274"
+            x="292"
+            y="278"
             width="90"
-            height="90">
+            height="54">
             <Variant mode="AMBIENT" target="alpha" value="180" />
             <DefaultProviderPolicy
                 primaryProvider="com.bridge.personal.wear/com.bridge.personal.wear.complications.EnergyScoreComplicationService"
                 primaryProviderType="SHORT_TEXT"
                 defaultSystemProvider="STEP_COUNT"
                 defaultSystemProviderType="SHORT_TEXT" />
-            <BoundingOval x="0" y="0" width="90" height="90" />
+            <BoundingRoundBox x="0" y="0" width="90" height="54" cornerRadius="14" />
             <Complication type="SHORT_TEXT">
-                <PartDraw x="0" y="0" width="90" height="90">
-                    <Ellipse x="2" y="2" width="86" height="86">
-                        <Fill color="#12FFFFFF" />
-                        <Stroke color="#30FFFFFF" thickness="1.5" />
-                    </Ellipse>
-                </PartDraw>
-                <PartText x="0" y="20" width="90" height="20">
+                <PartText x="0" y="4" width="90" height="18">
                     <Text align="CENTER" ellipsis="TRUE">
                         <Font family="SYNC_TO_DEVICE" size="12" weight="NORMAL" color="[CONFIGURATION.accent_color]">
                             <Template>%s<Parameter expression="[COMPLICATION.TITLE]" /></Template>
                         </Font>
                     </Text>
                 </PartText>
-                <PartText x="0" y="40" width="90" height="30">
+                <PartText x="0" y="22" width="90" height="28">
                     <Text align="CENTER" ellipsis="TRUE">
                         <Font family="SYNC_TO_DEVICE" size="19" weight="BOLD" color="#FFFFFFFF">
                             <Template>%s<Parameter expression="[COMPLICATION.TEXT]" /></Template>
@@ -253,20 +235,14 @@
                 </PartText>
             </Complication>
             <Complication type="RANGED_VALUE">
-                <PartDraw x="0" y="0" width="90" height="90">
-                    <Ellipse x="2" y="2" width="86" height="86">
-                        <Fill color="#12FFFFFF" />
-                        <Stroke color="#30FFFFFF" thickness="1.5" />
-                    </Ellipse>
-                </PartDraw>
-                <PartText x="0" y="20" width="90" height="20">
+                <PartText x="0" y="4" width="90" height="18">
                     <Text align="CENTER" ellipsis="TRUE">
                         <Font family="SYNC_TO_DEVICE" size="12" weight="NORMAL" color="[CONFIGURATION.accent_color]">
                             <Template>%s<Parameter expression="[COMPLICATION.TITLE]" /></Template>
                         </Font>
                     </Text>
                 </PartText>
-                <PartText x="0" y="40" width="90" height="30">
+                <PartText x="0" y="22" width="90" height="28">
                     <Text align="CENTER" ellipsis="TRUE">
                         <Font family="SYNC_TO_DEVICE" size="19" weight="BOLD" color="#FFFFFFFF">
                             <Template>%s<Parameter expression="[COMPLICATION.TEXT]" /></Template>
@@ -276,7 +252,7 @@
             </Complication>
         </ComplicationSlot>
 
-        <!-- Slot 3: Bottom Circular Subdial (Default: Water) -->
+        <!-- Slot 3: Bottom Floating Complication (Default: Water) -->
         <ComplicationSlot
             slotId="3"
             name="slot_bottom"
@@ -284,31 +260,25 @@
             isCustomizable="TRUE"
             supportedTypes="SHORT_TEXT RANGED_VALUE"
             x="180"
-            y="328"
+            y="330"
             width="90"
-            height="90">
+            height="54">
             <Variant mode="AMBIENT" target="alpha" value="180" />
             <DefaultProviderPolicy
                 primaryProvider="com.bridge.personal.wear/com.bridge.personal.wear.complications.WaterStepsComplicationService"
                 primaryProviderType="SHORT_TEXT"
                 defaultSystemProvider="DATE"
                 defaultSystemProviderType="SHORT_TEXT" />
-            <BoundingOval x="0" y="0" width="90" height="90" />
+            <BoundingRoundBox x="0" y="0" width="90" height="54" cornerRadius="14" />
             <Complication type="SHORT_TEXT">
-                <PartDraw x="0" y="0" width="90" height="90">
-                    <Ellipse x="2" y="2" width="86" height="86">
-                        <Fill color="#12FFFFFF" />
-                        <Stroke color="#30FFFFFF" thickness="1.5" />
-                    </Ellipse>
-                </PartDraw>
-                <PartText x="0" y="20" width="90" height="20">
+                <PartText x="0" y="4" width="90" height="18">
                     <Text align="CENTER" ellipsis="TRUE">
                         <Font family="SYNC_TO_DEVICE" size="12" weight="NORMAL" color="[CONFIGURATION.accent_color]">
                             <Template>%s<Parameter expression="[COMPLICATION.TITLE]" /></Template>
                         </Font>
                     </Text>
                 </PartText>
-                <PartText x="0" y="40" width="90" height="30">
+                <PartText x="0" y="22" width="90" height="28">
                     <Text align="CENTER" ellipsis="TRUE">
                         <Font family="SYNC_TO_DEVICE" size="19" weight="BOLD" color="#FFFFFFFF">
                             <Template>%s<Parameter expression="[COMPLICATION.TEXT]" /></Template>
@@ -317,20 +287,14 @@
                 </PartText>
             </Complication>
             <Complication type="RANGED_VALUE">
-                <PartDraw x="0" y="0" width="90" height="90">
-                    <Ellipse x="2" y="2" width="86" height="86">
-                        <Fill color="#12FFFFFF" />
-                        <Stroke color="#30FFFFFF" thickness="1.5" />
-                    </Ellipse>
-                </PartDraw>
-                <PartText x="0" y="20" width="90" height="20">
+                <PartText x="0" y="4" width="90" height="18">
                     <Text align="CENTER" ellipsis="TRUE">
                         <Font family="SYNC_TO_DEVICE" size="12" weight="NORMAL" color="[CONFIGURATION.accent_color]">
                             <Template>%s<Parameter expression="[COMPLICATION.TITLE]" /></Template>
                         </Font>
                     </Text>
                 </PartText>
-                <PartText x="0" y="40" width="90" height="30">
+                <PartText x="0" y="22" width="90" height="28">
                     <Text align="CENTER" ellipsis="TRUE">
                         <Font family="SYNC_TO_DEVICE" size="19" weight="BOLD" color="#FFFFFFFF">
                             <Template>%s<Parameter expression="[COMPLICATION.TEXT]" /></Template>
