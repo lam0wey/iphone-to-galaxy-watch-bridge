@@ -921,6 +921,18 @@ class BridgeForegroundService : Service() {
                 }
                 Log.i(TAG, "Focus/DND sync: dnd=$dnd bedtimeDim=$bedtimeDim")
             }
+            PacketType.CALENDAR_SYNC -> {
+                getSharedPreferences("bridge_lifestyle", Context.MODE_PRIVATE)
+                    .edit().putString("calendar_json", String(frame.payload, Charsets.UTF_8)).apply()
+            }
+            PacketType.WEATHER_SYNC -> {
+                getSharedPreferences("bridge_lifestyle", Context.MODE_PRIVATE)
+                    .edit().putString("weather_json", String(frame.payload, Charsets.UTF_8)).apply()
+            }
+            PacketType.QR_WALLET_SYNC -> {
+                getSharedPreferences("bridge_lifestyle", Context.MODE_PRIVATE)
+                    .edit().putString("qr_wallet_json", String(frame.payload, Charsets.UTF_8)).apply()
+            }
         }
     }
 

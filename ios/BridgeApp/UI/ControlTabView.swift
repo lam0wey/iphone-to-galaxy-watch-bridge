@@ -15,6 +15,7 @@ struct ControlTabView: View {
     @State private var showShareSheet = false
     @State private var showDiagnostics = false
     @State private var showOnboarding = false
+    @State private var showQrWallet = false
 
     private let weekdays: [(title: String, bit: Int)] = [
         ("Пн", 1 << 1),
@@ -48,6 +49,7 @@ struct ControlTabView: View {
                     backgroundKeepAliveCard
                     onboardingButtonCard
                     diagnosticsButtonCard
+                    qrWalletButtonCard
                     backupCard
                     alarmsCard
                     muteCard
@@ -81,6 +83,9 @@ struct ControlTabView: View {
             }
             .sheet(isPresented: $showOnboarding) {
                 OnboardingChecklistView(bridge: bridge)
+            }
+            .sheet(isPresented: $showQrWallet) {
+                QrWalletView(bridge: bridge)
             }
         }
     }
@@ -158,6 +163,28 @@ struct ControlTabView: View {
                     .foregroundStyle(.primary)
                 Spacer()
                 Text("v\(BridgePacketType.protocolVersion)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(16)
+            .liquidGlass(cornerRadius: 22)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var qrWalletButtonCard: some View {
+        Button {
+            showQrWallet = true
+        } label: {
+            HStack {
+                Label("QR-кошелёк и карты", systemImage: "qrcode")
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                Spacer()
+                Text("\(bridge.qrWalletCards.count)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                 Image(systemName: "chevron.right")

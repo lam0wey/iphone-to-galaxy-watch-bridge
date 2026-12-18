@@ -87,6 +87,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     @Published var watchEcoMode: Bool = UserDefaults.standard.bool(forKey: "bridge_watch_eco_mode")
     @Published var powerPreset: String = UserDefaults.standard.string(forKey: "bridge_power_preset") ?? "balanced"
     @Published var backgroundKeepAliveEnabled: Bool = UserDefaults.standard.bool(forKey: "bridge_ios_bg_keep_alive")
+    @Published var qrWalletCards: [QrWalletCard] = []
     @Published private(set) var isFindingIphone: Bool = false
     @Published var lastBackupStatusText: String = ""
     @Published private(set) var watchRssiDbm: Int = 0
@@ -110,6 +111,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     private var incomingBuffer = Data()
     private let l2capWriteQueue = DispatchQueue(label: "com.bridge.l2cap.write")
     private let offlinePhotoServer = OfflinePhotoServer()
+    private let calendarWeatherService = CalendarWeatherSyncService()
     private var notifiedFullCharge = false
     private var notifiedLowBattery = false
     private var lastHighHrAlertDate: Date?
@@ -154,6 +156,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
         UIDevice.current.isBatteryMonitoringEnabled = true
         loadAlarms()
         loadMuteRules()
+        loadQrWalletCards()
         UNUserNotificationCenter.current().delegate = self
         requestLocalNotificationPermission()
 
@@ -758,6 +761,46 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
         sendFrame(type: .backupRequest, payload: Data())
         lastBackupStatusText = "Запрос бэкапа с часов..."
         log("Requested backup from Watch...")
+    }
+
+    // MARK: - Calendar, Weather & QR Wallet
+
+    func syncCalendarAndWeatherToWatch() {
+        calendarWeatherService.fetchUpcomingEvents { [weak self] events in
+            guard let self, let data = try? JSONEncoder().encode(events) else { return }
+            self.sendFrame(type: .calendarSync, payload: data)
+            self.log("Synced \(events.count) calendar events")
+        }
+        calendarWeatherService.fetchWeather { [weak self] weather in
+            guard let self, let weather, let data = try? JSONEncoder().encode(weather) else { return }
+            self.sendFrame(type: .weatherSync, payload: data)
+            self.log("Synced weather: \(Int(weather.tempC))°C")
+        }
+    }
+
+    func addQrWalletCard(title: String, codeValue: String, format: String) {
+        qrWalletCards.append(QrWalletCard(title: title, codeValue: codeValue, format: format))
+        saveAndSyncQrWallet()
+    }
+
+    func deleteQrWalletCards(at offsets: IndexSet) {
+        qrWalletCards.remove(atOffsets: offsets)
+        saveAndSyncQrWallet()
+    }
+
+    private func loadQrWalletCards() {
+        if let data = UserDefaults.standard.data(forKey: "bridge_qr_wallet_v1"),
+           let decoded = try? JSONDecoder().decode([QrWalletCard].self, from: data) {
+            qrWalletCards = decoded
+        }
+    }
+
+    private func saveAndSyncQrWallet() {
+        if let data = try? JSONEncoder().encode(qrWalletCards) {
+            UserDefaults.standard.set(data, forKey: "bridge_qr_wallet_v1")
+            sendFrame(type: .qrWalletSync, payload: data)
+            log("Synced \(qrWalletCards.count) QR wallet cards")
+        }
     }
 
     func sendUserProfile(heightCm: Int, weightKg: Int, age: Int, gender: Int) {
@@ -1791,6 +1834,8 @@ extension BluetoothBridgeManager: CBPeripheralDelegate {
         requestWatchStatus()
         syncHealthSummaryToWatch()
         syncSavedUserProfileToWatch()
+        saveAndSyncQrWallet()
+        syncCalendarAndWeatherToWatch()
         refreshRssi()
         if !activeBlePhotoQueue.isEmpty {
             let pending = activeBlePhotoQueue
