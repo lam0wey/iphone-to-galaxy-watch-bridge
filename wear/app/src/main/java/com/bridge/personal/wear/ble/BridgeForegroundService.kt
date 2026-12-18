@@ -156,7 +156,10 @@ class BridgeForegroundService : Service() {
             if (connectedIphone != null && activeInstance != null) {
                 val interval = if (isQuietModeActive() || samsungSensorManager.ecoModeEnabled) 180_000L else 60_000L
                 if (System.currentTimeMillis() - lastL2capTxMs >= interval) {
-                    val ping = JSONObject().put("ts", System.currentTimeMillis()).toString()
+                    val ping = JSONObject()
+                        .put("ts", System.currentTimeMillis())
+                        .put("protocolVersion", L2capFraming.PROTOCOL_VERSION)
+                        .toString()
                     sendL2capPacket(PacketType.HELLO, ping.toByteArray(Charsets.UTF_8))
                 }
                 mainHandler.postDelayed(this, 60_000L)
@@ -714,6 +717,7 @@ class BridgeForegroundService : Service() {
                     flushPendingWaterQueue()
                     sendDiscoveredApps()
                     samsungSensorManager.pushCurrentStatus()
+                    sendDiagnosticsSnapshot()
                     mainHandler.removeCallbacks(l2capKeepAliveRunnable)
                     mainHandler.postDelayed(l2capKeepAliveRunnable, 25_000)
                     mainHandler.post { scheduleAncsConnect(connectedIphone, delayMs = 500L) }
@@ -779,8 +783,27 @@ class BridgeForegroundService : Service() {
         startAdvertising()
     }
 
+    private fun sendDiagnosticsSnapshot() {
+        val now = System.currentTimeMillis()
+        val uptimeSec = if (BridgeRepository.sessionStartedMs > 0L) ((now - BridgeRepository.sessionStartedMs) / 1000L).coerceAtLeast(0L) else 0L
+        val json = JSONObject().apply {
+            put("protocolVersion", L2capFraming.PROTOCOL_VERSION)
+            put("gattConnected", connectedIphone != null)
+            put("l2capConnected", l2capServer != null && connectedIphone != null)
+            put("ancsReady", BridgeRepository.ancsReady)
+            put("amsReady", BridgeRepository.amsReady)
+            put("reconnectCount", BridgeRepository.reconnectCount)
+            put("uptimeSec", uptimeSec)
+            put("lastError", BridgeRepository.lastError)
+        }.toString().toByteArray(Charsets.UTF_8)
+        sendL2capPacket(PacketType.DIAGNOSTICS_SNAPSHOT, json)
+    }
+
     private fun handleL2capFrame(frame: BridgeFrame) {
         when (frame.type) {
+            PacketType.HELLO -> {
+                sendDiagnosticsSnapshot()
+            }
             PacketType.BATTERY_STATUS -> {
                 val obj = JSONObject(String(frame.payload, Charsets.UTF_8))
                 BridgeRepository.setIphoneBattery(
@@ -958,6 +981,10 @@ class BridgeForegroundService : Service() {
                     connectedIphone = device
                     ancsRetryCount = 0
                     ancsDisconnectRetries = 0
+                    if (BridgeRepository.sessionStartedMs > 0L) {
+                        BridgeRepository.reconnectCount++
+                    }
+                    BridgeRepository.sessionStartedMs = System.currentTimeMillis()
                     l2capServer?.closeActiveClient()
                     closeClientGatt()
                     BridgeRepository.setConnectionState(ConnectionState.CONNECTED, device.name ?: "iPhone")
@@ -973,6 +1000,8 @@ class BridgeForegroundService : Service() {
                     }
                     disconnectedSinceMs = System.currentTimeMillis()
                     connectedIphone = null
+                    BridgeRepository.ancsReady = false
+                    BridgeRepository.amsReady = false
                     cancelPendingAncsConnect()
                     l2capServer?.closeActiveClient()
                     closeClientGatt()
@@ -1132,6 +1161,7 @@ class BridgeForegroundService : Service() {
                     ancsClient.attachCharacteristics(cp)
                     enqueueDescWrite(ds)
                     enqueueDescWrite(ns)
+                    BridgeRepository.ancsReady = true
                 }
             }
 
@@ -1141,8 +1171,10 @@ class BridgeForegroundService : Service() {
                 val eu = ams.getCharacteristic(BridgeUuids.AMS_ENTITY_UPDATE)
                 if (rc != null && eu != null) {
                     amsClient.attachCharacteristics(rc, eu)
+                    BridgeRepository.amsReady = true
                 }
             }
+            sendDiagnosticsSnapshot()
         }
 
         override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {

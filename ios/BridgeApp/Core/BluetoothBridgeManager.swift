@@ -86,8 +86,16 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     @Published var backgroundKeepAliveEnabled: Bool = UserDefaults.standard.bool(forKey: "bridge_ios_bg_keep_alive")
     @Published private(set) var isFindingIphone: Bool = false
     @Published var lastBackupStatusText: String = ""
+    @Published private(set) var watchRssiDbm: Int = 0
+    @Published private(set) var sessionStartedAt: Date? = nil
+    @Published private(set) var reconnectCount: Int = 0
+    @Published private(set) var lastErrorText: String = ""
+    @Published private(set) var watchProtocolVersion: Int = 1
+    @Published private(set) var watchAncsReady: Bool = false
+    @Published private(set) var watchAmsReady: Bool = false
 
     let healthKit = HealthKitManager()
+    let logBuffer = DiagnosticLogBuffer()
 
     private var centralManager: CBCentralManager!
     private var connectedPeripheral: CBPeripheral?
@@ -108,6 +116,9 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var pendingWifiTransferIds: Set<String> = []
     private var tempPhotoURLs: [String: URL] = [:]
+    private var activeBlePhotoQueue: [PreparedOriginalPhoto] = []
+    private var photoResumeOffsets: [String: Int64] = [:]
+    private var photoAckSemaphores: [String: DispatchSemaphore] = [:]
     private var l2capRetryCount = 0
     private var isOpeningL2cap = false
     private var l2capRetryWorkItem: DispatchWorkItem?
@@ -303,6 +314,25 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
         UserDefaults.standard.removeObject(forKey: lastWatchUuidKey)
         log("Connection reset; starting fresh scan")
         startScanning()
+    }
+
+    func softReconnect() {
+        guard let p = connectedPeripheral else {
+            startScanning()
+            return
+        }
+        cancelConnectionTimers()
+        cancelPendingL2capRetry()
+        isOpeningL2cap = false
+        closeL2capChannel()
+        isRecyclingBleLink = true
+        log("Soft reconnect requested...")
+        centralManager.cancelPeripheralConnection(p)
+    }
+
+    func refreshRssi() {
+        guard let p = connectedPeripheral, p.state == .connected else { return }
+        p.readRSSI()
     }
 
     func sendPing() {
@@ -768,6 +798,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     }
 
     private func sendPhotosViaL2cap(_ photos: [PreparedOriginalPhoto]) {
+        activeBlePhotoQueue = photos
         for p in photos {
             let id = p.transferId.uuidString.lowercased()
             tempPhotoURLs[id] = p.fileURL
@@ -777,7 +808,12 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
             guard let self else { return }
             let chunkSize = 16 * 1024
             for (idx, photo) in photos.enumerated() {
+                guard self.l2capReady else { break }
                 let id = photo.transferId.uuidString.lowercased()
+                let sem = DispatchSemaphore(value: 0)
+                DispatchQueue.main.sync {
+                    self.photoAckSemaphores[id] = sem
+                }
                 DispatchQueue.main.async {
                     self.photoTransferStatus = "BLE (\(idx + 1)/\(photos.count)): \(photo.fileName)"
                     self.photoTransferProgress = 0
@@ -792,12 +828,21 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
                 if let metaData = try? JSONSerialization.data(withJSONObject: meta) {
                     self.writeL2capSync(L2capFraming.encode(type: .photoMeta, payload: metaData))
                 }
+                _ = sem.wait(timeout: .now() + 1.2)
+                var resumeOffset: Int64 = 0
+                DispatchQueue.main.sync {
+                    self.photoAckSemaphores.removeValue(forKey: id)
+                    resumeOffset = self.photoResumeOffsets[id] ?? 0
+                }
 
                 guard let data = try? Data(contentsOf: photo.fileURL) else { continue }
-                var offset = 0
+                var offset = min(max(Int(resumeOffset), 0), data.count)
+                if offset > 0 {
+                    self.log("Resuming \(photo.fileName) from \(offset) bytes")
+                }
                 let uuidBytes = withUnsafeBytes(of: photo.transferId.uuid) { Data($0) }
 
-                while offset < data.count {
+                while offset < data.count && self.l2capReady {
                     let end = min(offset + chunkSize, data.count)
                     var chunkPayload = Data(capacity: 24 + (end - offset))
                     chunkPayload.append(uuidBytes)
@@ -1010,7 +1055,15 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
             if let obj = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any] {
                 let status = obj["status"] as? String ?? ""
                 let id = (obj["transferId"] as? String ?? "").lowercased()
+                let receivedBytes = (obj["receivedBytes"] as? NSNumber)?.int64Value ?? 0
+                if status == "progress" {
+                    photoResumeOffsets[id] = receivedBytes
+                    photoAckSemaphores[id]?.signal()
+                }
                 if status == "verified" || status == "error" {
+                    photoAckSemaphores[id]?.signal()
+                    photoResumeOffsets.removeValue(forKey: id)
+                    activeBlePhotoQueue.removeAll { $0.transferId.uuidString.lowercased() == id }
                     pendingWifiTransferIds.remove(id)
                     if let tempURL = tempPhotoURLs.removeValue(forKey: id) {
                         try? FileManager.default.removeItem(at: tempURL)
@@ -1153,6 +1206,15 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
             DispatchQueue.main.async {
                 self.importBackupJsonData(jsonData, source: "Galaxy Watch 7")
             }
+        case .diagnosticsSnapshot:
+            if let obj = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any] {
+                watchProtocolVersion = obj["protocolVersion"] as? Int ?? 1
+                watchAncsReady = obj["ancsReady"] as? Bool ?? false
+                watchAmsReady = obj["amsReady"] as? Bool ?? false
+                if let err = obj["lastError"] as? String, !err.isEmpty {
+                    lastErrorText = err
+                }
+            }
         default:
             break
         }
@@ -1287,6 +1349,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     }
 
     private func log(_ message: String) {
+        logBuffer.append(level: "INFO", category: "BLE", message: message)
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss"
         let line = "[\(formatter.string(from: Date()))] \(message)"
@@ -1298,6 +1361,12 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
             append()
         } else {
             DispatchQueue.main.async(execute: append)
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
+        if error == nil {
+            watchRssiDbm = RSSI.intValue
         }
     }
 }
@@ -1341,7 +1410,22 @@ extension BluetoothBridgeManager: CBCentralManagerDelegate {
             connectedPeripheral = first
             first.delegate = self
             watchName = first.name ?? "Galaxy Watch 7"
-            log("Restored peripheral from background")
+            if let services = first.services,
+               let bridgeService = services.first(where: { $0.uuid == BridgeUuids.bridgeService }),
+               let chars = bridgeService.characteristics {
+                for c in chars {
+                    if c.uuid == BridgeUuids.controlChar { controlCharacteristic = c }
+                    if c.uuid == BridgeUuids.l2capPsmChar { psmCharacteristic = c }
+                }
+            }
+            if first.state == .connected {
+                status = .connected
+                sessionStartedAt = Date()
+                if psmCharacteristic != nil && !l2capReady && !isOpeningL2cap {
+                    scheduleL2capPsmRead(after: 0.4)
+                }
+            }
+            log("Restored peripheral from background (state=\(first.state.rawValue))")
         }
     }
 
@@ -1370,6 +1454,10 @@ extension BluetoothBridgeManager: CBCentralManagerDelegate {
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         status = .connected
+        if sessionStartedAt != nil {
+            reconnectCount += 1
+        }
+        sessionStartedAt = Date()
         cancelConnectionTimers()
         cancelPendingL2capRetry()
         isOpeningL2cap = false
@@ -1386,6 +1474,11 @@ extension BluetoothBridgeManager: CBCentralManagerDelegate {
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         let wasL2capReady = l2capReady
         let sessionDuration = lastConnectedAt.map { Date().timeIntervalSince($0) } ?? 0
+        if let error {
+            lastErrorText = error.localizedDescription
+        }
+        watchAncsReady = false
+        watchAmsReady = false
         cancelConnectionTimers()
         cancelPendingL2capRetry()
         isOpeningL2cap = false
@@ -1577,6 +1670,13 @@ extension BluetoothBridgeManager: CBPeripheralDelegate {
         requestWatchStatus()
         syncHealthSummaryToWatch()
         syncSavedUserProfileToWatch()
+        refreshRssi()
+        if !activeBlePhotoQueue.isEmpty {
+            let pending = activeBlePhotoQueue
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                self?.sendPhotosViaL2cap(pending)
+            }
+        }
 
         if healthKit.isLocalStoreEmpty && alarms.isEmpty && mutedBundleIds.isEmpty && !didRequestAutoRestore {
             didRequestAutoRestore = true
@@ -1591,6 +1691,12 @@ extension BluetoothBridgeManager: CBPeripheralDelegate {
                     self?.sendBackupToWatch(manual: false)
                 }
             }
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
+        if error == nil {
+            watchRssiDbm = RSSI.intValue
         }
     }
 }
@@ -1611,6 +1717,12 @@ extension BluetoothBridgeManager: StreamDelegate {
             while let frame = L2capFraming.decodeNext(from: &incomingBuffer) {
                 handleIncomingFrame(frame)
             }
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
+        if error == nil {
+            watchRssiDbm = RSSI.intValue
         }
     }
 }

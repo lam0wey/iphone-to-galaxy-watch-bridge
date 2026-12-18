@@ -213,6 +213,21 @@ object BridgeRepository {
     var lastOnWristMs: Long = System.currentTimeMillis()
         private set
 
+    @Volatile
+    var ancsReady: Boolean = false
+
+    @Volatile
+    var amsReady: Boolean = false
+
+    @Volatile
+    var reconnectCount: Int = 0
+
+    @Volatile
+    var lastError: String = ""
+
+    @Volatile
+    var sessionStartedMs: Long = 0L
+
     private val stepEvents = ArrayDeque<Pair<Long, Int>>()
 
     fun recordStepActivity(steps: Int, nowMs: Long = System.currentTimeMillis()) {

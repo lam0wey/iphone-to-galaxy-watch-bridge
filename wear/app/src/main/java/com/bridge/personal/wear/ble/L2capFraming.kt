@@ -7,6 +7,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 object PacketType {
+    const val PROTOCOL_VERSION: Int = 2
+
     const val HELLO: Byte = 0x01
     const val BATTERY_STATUS: Byte = 0x02
     const val FIND_DEVICE: Byte = 0x03
@@ -14,6 +16,7 @@ object PacketType {
     const val MUTE_RULE: Byte = 0x05
     const val DISCOVERED_APPS: Byte = 0x06
     const val QUICK_REPLY: Byte = 0x07
+    const val DIAGNOSTICS_SNAPSHOT: Byte = 0x08
 
     const val HEALTH_BATCH: Byte = 0x10
     const val HEALTH_ACK: Byte = 0x11
@@ -38,9 +41,17 @@ object PacketType {
 
     const val DEVICE_CONTROL: Byte = 0x50
     const val DEVICE_STATUS: Byte = 0x51
+    const val POWER_PRESET: Byte = 0x52
+    const val FOCUS_DND_SYNC: Byte = 0x53
 
     const val BACKUP_SYNC: Byte = 0x60
     const val BACKUP_REQUEST: Byte = 0x61
+
+    const val CALENDAR_SYNC: Byte = 0x70
+    const val WEATHER_SYNC: Byte = 0x71
+    const val CAMERA_PREVIEW_FRAME: Byte = 0x72
+    const val CAMERA_CONTROL: Byte = 0x73
+    const val QR_WALLET_SYNC: Byte = 0x74
 }
 
 data class BridgeFrame(

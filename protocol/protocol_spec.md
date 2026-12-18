@@ -49,17 +49,39 @@
 | `0x02` | `BATTERY_STATUS` | Оба | JSON: `percent` (0–100), `isCharging` (bool) |
 | `0x03` | `FIND_DEVICE` | Оба | JSON: `action` (`"start"` / `"stop"`) |
 | `0x04` | `CLIPBOARD_SYNC` | Оба | JSON: `text`, `timestampMs` |
-| `0x05` | `MUTE_RULE` | Оба | JSON: `bundleId`, `muted` (bool) |
+| `0x05` | `MUTE_RULE` | Оба | JSON: `bundleId`, `muted` (bool), `expiresAtMs` (опционально, для временного мута) |
+| `0x06` | `DISCOVERED_APPS` | Watch → iOS | JSON: массив `bundleId` обнаруженных приложений iOS |
+| `0x07` | `QUICK_REPLY` | Watch → iOS | JSON: `appId`, `title`, `replyText` |
+| `0x08` | `DIAGNOSTICS_SNAPSHOT` | Watch → iOS | JSON: `protocolVersion`, `gattConnected`, `l2capConnected`, `ancsReady`, `amsReady`, `reconnectCount`, `uptimeSec`, `lastError` |
 | `0x10` | `HEALTH_BATCH` | Watch → iOS | JSON: массив интервальных сэмплов (шаги, пульс, калории, дистанция, SpO2, HRV, температура) с `startMs`, `endMs`, `syncId` |
-| `0x11` | `HEALTH_ACK` | iOS → Watch | JSON: список подтверждённых `syncId` для удаления из очереди или отметки synced |
-| `0x12` | `HEALTH_SUMMARY` | iOS → Watch | JSON: объединённая статистика дня из HealthKit (`totalSteps`, `activeCalories`, `distanceMeters`, `updatedAtMs`) |
-| `0x13` | `WORKOUT_RECORD` | Watch → iOS | JSON: завершённая тренировка (`type`, `startMs`, `endMs`, `calories`, `distance`, `hrSamples[]`, `gpsTrack[]`) |
-| `0x20` | `PHOTO_META` | iOS → Watch | JSON: `transferId`, `fileName`, `mimeType` (`image/heic`, `image/jpeg`, `image/png`), `sizeBytes`, `sha256` |
+| `0x11` | `HEALTH_ACK` | iOS → Watch | JSON: список подтверждённых `syncId` для удаления из очереди |
+| `0x12` | `HEALTH_SUMMARY` | iOS → Watch | JSON: объединённая статистика дня, Energy Score, Vitals, фазы сна, цели и последняя тренировка |
+| `0x13` | `WORKOUT_RECORD` | Watch → iOS | JSON: завершённая тренировка (`type`, `startMs`, `endMs`, `calories`, `distance`, `avgHr`, `maxHr`, `activeDurationSec`, `paceSecPerKm`, `sweatLossMl`) |
+| `0x14` | `ECG_RECORD` | Watch → iOS | JSON: 15-сек запись ЭКГ (`samplesMv[]`) |
+| `0x15` | `BIA_RECORD` | Watch → iOS | JSON: состав тела BIA (`bodyFatRatio`, `skeletalMuscleMass`, `totalBodyWater`, `basalMetabolicRate`, `bodyFatMass`, `fatFreeMass`) |
+| `0x16` | `USER_PROFILE` | iOS → Watch | JSON: `heightCm`, `weightKg`, `age`, `gender` |
+| `0x17` | `PPG_RESP_RECORD` | Watch → iOS | JSON: `respiratoryRateBpm`, `samples[]` |
+| `0x18` | `SWEAT_LOSS_RECORD` | Watch → iOS | JSON: `sweatLossMl`, `exerciseType` |
+| `0x19` | `REMOTE_SENSOR_CMD` | iOS → Watch | JSON: `sensor` (`hrv`, `spo2`, `skin_temp`, `ppg`, `sweat`, `eda`, `sleep_toggle`, `stop`) |
+| `0x1A` | `SENSOR_STATUS` | Watch → iOS | JSON: `isMeasuring`, `activeSensor`, `statusText`, `progressPercent`, `isSleepTracking` |
+| `0x1B` | `WATER_LOG` | Watch → iOS | JSON: `id`, `deltaMl`, `timestampMs` |
+| `0x20` | `PHOTO_META` | iOS → Watch | JSON: `transferId`, `fileName`, `mimeType`, `sizeBytes`, `sha256` (часы отвечают `PHOTO_ACK progress` с `receivedBytes` для докачки) |
 | `0x21` | `PHOTO_CHUNK` | iOS → Watch | Бинарный: `transferId (16B UUID)` + `offset (8B UInt64 BE)` + `rawBytes` |
 | `0x22` | `PHOTO_ACK` | Watch → iOS | JSON: `transferId`, `receivedBytes`, `status` (`"progress"`, `"verified"`, `"error"`) |
-| `0x30` | `WIFI_TRANSFER_INFO` | iOS → Watch | JSON: `url` (напр. `http://172.20.10.1:8765/files/...`), `token`, `files[]` (для турбо-передачи оригиналов без интернета) |
-| `0x40` | `ALARM_SYNC` | Оба | JSON: массив будильников `alarms[]` (`id`, `hour`, `minute`, `daysMask`, `enabled`, `vibrateOnly`, `label`) |
+| `0x30` | `WIFI_TRANSFER_INFO` | iOS → Watch | JSON: `url`, `token`, `files[]` |
+| `0x40` | `ALARM_SYNC` | Оба | JSON: массив будильников `alarms[]` |
 | `0x41` | `ALARM_ACTION` | Оба | JSON: `id`, `action` (`"dismiss"`, `"snooze"`, `"ring"`) |
+| `0x50` | `DEVICE_CONTROL` | iOS → Watch | JSON: `action` (`getStatus`, `setBrightness`, `setScreenTimeout`, `setEcoMode`) |
+| `0x51` | `DEVICE_STATUS` | Watch → iOS | JSON: `freeStorageMb`, `totalStorageMb`, `canWriteSettings` |
+| `0x52` | `POWER_PRESET` | iOS → Watch | JSON: `preset` (`"eco"`, `"balanced"`, `"max"`) |
+| `0x53` | `FOCUS_DND_SYNC` | iOS → Watch | JSON: `dndEnabled` (bool), `bedtimeDim` (bool) |
+| `0x60` | `BACKUP_SYNC` | Оба | Сжатый `.zlib` `BridgeBackupBundle` JSON |
+| `0x61` | `BACKUP_REQUEST` | iOS → Watch | Пустой payload — запрос сохранённого бэкапа с часов |
+| `0x70` | `CALENDAR_SYNC` | iOS → Watch | JSON: ближайшие события календаря |
+| `0x71` | `WEATHER_SYNC` | iOS → Watch | JSON: текущая погода и прогноз по часам |
+| `0x72` | `CAMERA_PREVIEW_FRAME` | iOS → Watch | Сжатый JPEG-кадр видоискателя |
+| `0x73` | `CAMERA_CONTROL` | Watch → iOS | JSON: `action` (`"shutter"`, `"timer3s"`, `"flip"`, `"close"`) |
+| `0x74` | `QR_WALLET_SYNC` | iOS → Watch | JSON: массив карт/билетов для QR-кошелька |
 
 ---
 

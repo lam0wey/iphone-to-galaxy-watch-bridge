@@ -210,6 +210,8 @@ final class HealthKitManager: ObservableObject {
     @Published private(set) var analytics = HealthAnalyticsSnapshot()
     @Published private(set) var todayWaterMl: Int = 0
     @Published private(set) var pendingBufferCount = 0
+    @Published private(set) var totalArchivedDays: Int = 0
+    @Published private(set) var totalArchivedMonths: Int = 0
 
     private let store = HKHealthStore()
     private let bufferQueue = DispatchQueue(label: "com.bridge.health.buffer")
@@ -236,6 +238,7 @@ final class HealthKitManager: ObservableObject {
     private var localBiaHistory: [BiaRecord] = []
     private var localPpgHistory: [PpgRespRecord] = []
     private var localSweatHistory: [SweatLossRecord] = []
+    private var localRollupArchive = HealthRollupArchive()
 
     private var appSupportDir: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -253,6 +256,7 @@ final class HealthKitManager: ObservableObject {
     private var legacyLocalStoreURL: URL { appSupportDir.appendingPathComponent("local_health_store.json") }
     private var localStoreURL: URL { documentsDir.appendingPathComponent("local_health_store.json") }
     private var localStoreBackupURL: URL { documentsDir.appendingPathComponent("local_health_store.json.bak") }
+    private var rollupArchiveURL: URL { documentsDir.appendingPathComponent("health_rollup_archive.json") }
 
     init() {
         todayWaterMl = UserDefaults.standard.integer(forKey: Self.waterDayKey())
@@ -800,6 +804,7 @@ final class HealthKitManager: ObservableObject {
         var biaHistory: [BiaRecord]?
         var ppgHistory: [PpgRespRecord]?
         var sweatHistory: [SweatLossRecord]?
+        var rollupArchive: HealthRollupArchive? = nil
     }
 
     var isLocalStoreEmpty: Bool {
@@ -834,7 +839,8 @@ final class HealthKitManager: ObservableObject {
                 ecgHistory: localEcgHistory,
                 biaHistory: localBiaHistory,
                 ppgHistory: localPpgHistory,
-                sweatHistory: localSweatHistory
+                sweatHistory: localSweatHistory,
+                rollupArchive: localRollupArchive
             )
         }
     }
@@ -874,6 +880,9 @@ final class HealthKitManager: ObservableObject {
             } else if let sweat = payload.latestSweatLoss {
                 localSweatLoss = sweat
                 localSweatHistory = [sweat]
+            }
+            if let arch = payload.rollupArchive {
+                localRollupArchive = arch
             }
             pruneAndSaveLocalStoreLocked()
             let local = computeLocalSummaryLocked()
@@ -949,9 +958,23 @@ final class HealthKitManager: ObservableObject {
     }
 
     private func pruneAndSaveLocalStoreLocked() {
-        let cutoffMs = Int64(Date().addingTimeInterval(-30 * 86400).timeIntervalSince1970 * 1000)
-        localSamples = localSamples.filter { $0.value.startMs >= cutoffMs }
-        localWorkouts = localWorkouts.filter { $0.value.startMs >= cutoffMs }
+        let rolled = HealthRollupService.rollup(
+            samples: Array(localSamples.values),
+            workouts: Array(localWorkouts.values),
+            existingArchive: localRollupArchive
+        )
+        localSamples = Dictionary(uniqueKeysWithValues: rolled.retainedSamples.map { ($0.syncId, $0) })
+        localWorkouts = Dictionary(uniqueKeysWithValues: rolled.retainedWorkouts.map { ($0.syncId, $0) })
+        localRollupArchive = rolled.updatedArchive
+        let dCount = localRollupArchive.dailyRollups.count
+        let mCount = localRollupArchive.periodRollups.count
+        DispatchQueue.main.async {
+            self.totalArchivedDays = dCount
+            self.totalArchivedMonths = mCount
+        }
+        if let archData = try? JSONEncoder().encode(localRollupArchive) {
+            try? archData.write(to: rollupArchiveURL, options: .completeFileProtectionUntilFirstUserAuthentication)
+        }
         let payload = BufferPayload(
             samples: Array(localSamples.values),
             workouts: Array(localWorkouts.values),
@@ -972,6 +995,12 @@ final class HealthKitManager: ObservableObject {
     private func loadLocalStore() {
         bufferQueue.sync {
             let fm = FileManager.default
+            if let archData = try? Data(contentsOf: rollupArchiveURL),
+               let arch = try? JSONDecoder().decode(HealthRollupArchive.self, from: archData) {
+                localRollupArchive = arch
+                totalArchivedDays = arch.dailyRollups.count
+                totalArchivedMonths = arch.periodRollups.count
+            }
             if !fm.fileExists(atPath: localStoreURL.path),
                fm.fileExists(atPath: legacyLocalStoreURL.path) {
                 try? fm.copyItem(at: legacyLocalStoreURL, to: localStoreURL)

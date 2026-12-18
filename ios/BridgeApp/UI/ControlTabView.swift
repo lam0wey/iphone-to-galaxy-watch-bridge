@@ -13,6 +13,7 @@ struct ControlTabView: View {
     @State private var showBackupImporter = false
     @State private var exportBackupURL: URL?
     @State private var showShareSheet = false
+    @State private var showDiagnostics = false
 
     private let weekdays: [(title: String, bit: Int)] = [
         ("Пн", 1 << 1),
@@ -44,6 +45,7 @@ struct ControlTabView: View {
                 VStack(spacing: 16) {
                     ecoModeCard
                     backgroundKeepAliveCard
+                    diagnosticsButtonCard
                     backupCard
                     alarmsCard
                     muteCard
@@ -71,6 +73,9 @@ struct ControlTabView: View {
                 if let url = exportBackupURL {
                     ActivityShareSheet(items: [url])
                 }
+            }
+            .sheet(isPresented: $showDiagnostics) {
+                BridgeDiagnosticsView(bridge: bridge)
             }
         }
     }
@@ -113,6 +118,28 @@ struct ControlTabView: View {
         }
         .padding(16)
         .liquidGlass(cornerRadius: 22)
+    }
+
+    private var diagnosticsButtonCard: some View {
+        Button {
+            showDiagnostics = true
+        } label: {
+            HStack {
+                Label("Состояние моста и диагностика", systemImage: "stethoscope")
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                Spacer()
+                Text("v\(BridgePacketType.protocolVersion)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(16)
+            .liquidGlass(cornerRadius: 22)
+        }
+        .buttonStyle(.plain)
     }
 
     private var backupCard: some View {

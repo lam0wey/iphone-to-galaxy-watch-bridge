@@ -1,6 +1,8 @@
 import Foundation
 
 enum BridgePacketType: UInt8 {
+    static let protocolVersion = 2
+
     case hello = 0x01
     case batteryStatus = 0x02
     case findDevice = 0x03
@@ -8,6 +10,7 @@ enum BridgePacketType: UInt8 {
     case muteRule = 0x05
     case discoveredApps = 0x06
     case quickReply = 0x07
+    case diagnosticsSnapshot = 0x08
 
     case healthBatch = 0x10
     case healthAck = 0x11
@@ -32,9 +35,17 @@ enum BridgePacketType: UInt8 {
 
     case deviceControl = 0x50
     case deviceStatus = 0x51
+    case powerPreset = 0x52
+    case focusDndSync = 0x53
 
     case backupSync = 0x60
     case backupRequest = 0x61
+
+    case calendarSync = 0x70
+    case weatherSync = 0x71
+    case cameraPreviewFrame = 0x72
+    case cameraControl = 0x73
+    case qrWalletSync = 0x74
 }
 
 struct BridgeFrame {
