@@ -38,4 +38,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: BridgeWatch-debug-apk
-          path: wear/app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            wear/app/build/outputs/apk/debug/app-debug.apk
+            wear/watchface/build/outputs/apk/debug/watchface-debug.apk

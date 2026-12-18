@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="watch_face_name">Bridge Studio</string>
+    <string name="layout_style_label">Стиль</string>
+    <string name="layout_modular">Modular Pro</string>
+    <string name="layout_numeric_duo">Numeric Duo</string>
+    <string name="layout_minimal">Minimal Clean</string>
+    <string name="layout_analog">Analog Classic</string>
+    <string name="layout_infograph">Infograph HUD</string>
+
+    <string name="accent_color_label">Акцент</string>
+    <string name="color_cyan">Голубой</string>
+    <string name="color_orange">Оранжевый</string>
+    <string name="color_emerald">Изумруд</string>
+    <string name="color_purple">Фиолетовый</string>
+    <string name="color_coral">Коралл</string>
+    <string name="color_gold">Золотой</string>
+    <string name="color_pink">Розовый</string>
+    <string name="color_white">Белый</string>
+
+    <string name="show_seconds_label">Секунды</string>
+
+    <string name="slot_bg_name">Фон Bridge Studio</string>
+    <string name="slot_left_name">Левый слот</string>
+    <string name="slot_right_name">Правый слот</string>
+    <string name="slot_bottom_name">Нижний слот</string>
+</resources>

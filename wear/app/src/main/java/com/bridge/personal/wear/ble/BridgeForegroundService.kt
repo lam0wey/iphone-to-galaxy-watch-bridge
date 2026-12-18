@@ -935,6 +935,10 @@ class BridgeForegroundService : Service() {
             PacketType.WATCHFACE_CONFIG -> {
                 val obj = JSONObject(String(frame.payload, Charsets.UTF_8))
                 com.bridge.personal.wear.watchface.WatchFaceConfigStore.saveFromJson(this, obj)
+                com.bridge.personal.wear.complications.BridgeComplicationUpdater.requestUpdate(
+                    this,
+                    com.bridge.personal.wear.complications.WatchFaceBackgroundComplicationService::class.java
+                )
                 Log.i(TAG, "Updated WatchFaceConfig: style=${obj.optString("style")}")
             }
         }

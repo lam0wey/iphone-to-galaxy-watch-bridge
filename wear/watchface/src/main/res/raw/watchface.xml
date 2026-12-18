@@ -1,0 +1,307 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WatchFace width="450" height="450" clipShape="CIRCLE">
+    <UserConfigurations>
+        <ListConfiguration id="layout_style" displayName="layout_style_label" defaultValue="0">
+            <ListOption id="0" displayName="layout_modular" />
+            <ListOption id="1" displayName="layout_numeric_duo" />
+            <ListOption id="2" displayName="layout_minimal" />
+            <ListOption id="3" displayName="layout_analog" />
+            <ListOption id="4" displayName="layout_infograph" />
+        </ListConfiguration>
+
+        <ColorConfiguration id="accent_color" displayName="accent_color_label" defaultValue="0">
+            <ColorOption id="0" displayName="color_cyan" colors="#FF38BDF8" />
+            <ColorOption id="1" displayName="color_orange" colors="#FFFB923C" />
+            <ColorOption id="2" displayName="color_emerald" colors="#FF34D399" />
+            <ColorOption id="3" displayName="color_purple" colors="#FFA78BFA" />
+            <ColorOption id="4" displayName="color_coral" colors="#FFFB7185" />
+            <ColorOption id="5" displayName="color_gold" colors="#FFFBBF24" />
+            <ColorOption id="6" displayName="color_pink" colors="#FFF472B6" />
+            <ColorOption id="7" displayName="color_white" colors="#FFFFFFFF" />
+        </ColorConfiguration>
+
+        <BooleanConfiguration id="show_seconds" displayName="show_seconds_label" defaultValue="TRUE" />
+    </UserConfigurations>
+
+    <Scene backgroundColor="#FF000000">
+        <!-- Slot 0: Fullscreen live background rendered by BridgeWatch (:app) via L2CAP config -->
+        <ComplicationSlot
+            slotId="0"
+            name="slot_bg"
+            displayName="slot_bg_name"
+            isCustomizable="TRUE"
+            supportedTypes="PHOTO_IMAGE"
+            x="0"
+            y="0"
+            width="450"
+            height="450">
+            <Variant mode="AMBIENT" target="alpha" value="0" />
+            <DefaultProviderPolicy
+                primaryProvider="com.bridge.personal.wear/.complications.WatchFaceBackgroundComplicationService"
+                primaryProviderType="PHOTO_IMAGE"
+                defaultSystemProvider="EMPTY"
+                defaultSystemProviderType="EMPTY" />
+            <BoundingOval x="0" y="0" width="450" height="450" />
+            <Complication type="PHOTO_IMAGE">
+                <PartImage x="0" y="0" width="450" height="450">
+                    <Image resource="[COMPLICATION.PHOTO_IMAGE]" />
+                </PartImage>
+            </Complication>
+        </ComplicationSlot>
+
+        <!-- 5 Switchable Watch Face Layouts -->
+        <ListConfiguration id="layout_style">
+            <!-- 0: Modular Pro -->
+            <ListOption id="0">
+                <PartText x="95" y="74" width="260" height="34">
+                    <Text align="CENTER" ellipsis="TRUE">
+                        <Font family="SYNC_TO_DEVICE" size="20" weight="BOLD" color="[CONFIGURATION.accent_color]">
+                            <Template>%s<Parameter expression="[DAY_OF_WEEK_S] [DAY]" /></Template>
+                        </Font>
+                    </Text>
+                </PartText>
+                <DigitalClock x="45" y="138" width="360" height="110">
+                    <TimeText x="0" y="0" width="360" height="110" format="HH:mm" align="CENTER">
+                        <Font family="SYNC_TO_DEVICE" size="86" weight="BOLD" color="#FFFFFFFF" />
+                    </TimeText>
+                </DigitalClock>
+                <BooleanConfiguration id="show_seconds">
+                    <BooleanOption id="TRUE">
+                        <DigitalClock x="165" y="240" width="120" height="36">
+                            <Variant mode="AMBIENT" target="alpha" value="0" />
+                            <TimeText x="0" y="0" width="120" height="36" format="ss" align="CENTER">
+                                <Font family="SYNC_TO_DEVICE" size="24" weight="MEDIUM" color="[CONFIGURATION.accent_color]" />
+                            </TimeText>
+                        </DigitalClock>
+                    </BooleanOption>
+                </BooleanConfiguration>
+            </ListOption>
+
+            <!-- 1: Numeric Duo -->
+            <ListOption id="1">
+                <DigitalClock x="65" y="54" width="320" height="165">
+                    <TimeText x="0" y="0" width="320" height="165" format="HH" align="CENTER">
+                        <Font family="SYNC_TO_DEVICE" size="144" weight="BOLD" color="#FFFFFFFF" />
+                    </TimeText>
+                </DigitalClock>
+                <DigitalClock x="65" y="206" width="320" height="165">
+                    <TimeText x="0" y="0" width="320" height="165" format="mm" align="CENTER">
+                        <Font family="SYNC_TO_DEVICE" size="144" weight="BOLD" color="[CONFIGURATION.accent_color]" />
+                    </TimeText>
+                </DigitalClock>
+            </ListOption>
+
+            <!-- 2: Minimal Clean -->
+            <ListOption id="2">
+                <DigitalClock x="45" y="158" width="360" height="110">
+                    <TimeText x="0" y="0" width="360" height="110" format="HH:mm" align="CENTER">
+                        <Font family="SYNC_TO_DEVICE" size="92" weight="LIGHT" color="#FFFFFFFF" />
+                    </TimeText>
+                </DigitalClock>
+                <PartText x="115" y="274" width="220" height="34">
+                    <Text align="CENTER">
+                        <Font family="SYNC_TO_DEVICE" size="20" weight="NORMAL" color="[CONFIGURATION.accent_color]">
+                            <Template>%s<Parameter expression="[DAY_OF_WEEK_S], [DAY] [MONTH_S]" /></Template>
+                        </Font>
+                    </Text>
+                </PartText>
+            </ListOption>
+
+            <!-- 3: Analog Classic -->
+            <ListOption id="3">
+                <PartImage x="0" y="0" width="450" height="450">
+                    <Image resource="dial_ticks" />
+                </PartImage>
+                <AnalogClock x="0" y="0" width="450" height="450">
+                    <HourHand resource="hand_hour" x="213" y="88" width="24" height="150" pivotX="0.5" pivotY="0.913" />
+                    <MinuteHand resource="hand_minute" x="215" y="47" width="20" height="195" pivotX="0.5" pivotY="0.913" />
+                    <SecondHand resource="hand_second" x="220" y="34" width="10" height="215" pivotX="0.5" pivotY="0.888" tintColor="[CONFIGURATION.accent_color]">
+                        <Variant mode="AMBIENT" target="alpha" value="0" />
+                    </SecondHand>
+                </AnalogClock>
+            </ListOption>
+
+            <!-- 4: Infograph HUD -->
+            <ListOption id="4">
+                <PartText x="105" y="64" width="240" height="32">
+                    <Text align="CENTER">
+                        <Font family="SYNC_TO_DEVICE" size="18" weight="BOLD" color="[CONFIGURATION.accent_color]">
+                            <Template>%s<Parameter expression="[DAY_OF_WEEK_S] [DAY]/[MONTH]" /></Template>
+                        </Font>
+                    </Text>
+                </PartText>
+                <DigitalClock x="45" y="132" width="360" height="100">
+                    <TimeText x="0" y="0" width="360" height="100" format="HH:mm" align="CENTER">
+                        <Font family="SYNC_TO_DEVICE" size="78" weight="BOLD" color="#FFFFFFFF" />
+                    </TimeText>
+                </DigitalClock>
+                <BooleanConfiguration id="show_seconds">
+                    <BooleanOption id="TRUE">
+                        <DigitalClock x="175" y="226" width="100" height="34">
+                            <Variant mode="AMBIENT" target="alpha" value="0" />
+                            <TimeText x="0" y="0" width="100" height="34" format="ss" align="CENTER">
+                                <Font family="SYNC_TO_DEVICE" size="22" weight="BOLD" color="[CONFIGURATION.accent_color]" />
+                            </TimeText>
+                        </DigitalClock>
+                    </BooleanOption>
+                </BooleanConfiguration>
+            </ListOption>
+        </ListConfiguration>
+
+        <!-- Slot 1: Left Complication (Default: iPhone Battery) -->
+        <ComplicationSlot
+            slotId="1"
+            name="slot_left"
+            displayName="slot_left_name"
+            isCustomizable="TRUE"
+            supportedTypes="SHORT_TEXT RANGED_VALUE"
+            x="38"
+            y="286"
+            width="124"
+            height="64">
+            <Variant mode="AMBIENT" target="alpha" value="180" />
+            <DefaultProviderPolicy
+                primaryProvider="com.bridge.personal.wear/.complications.IphoneBatteryComplicationService"
+                primaryProviderType="SHORT_TEXT"
+                defaultSystemProvider="WATCH_BATTERY"
+                defaultSystemProviderType="SHORT_TEXT" />
+            <BoundingRoundBox x="38" y="286" width="124" height="64" cornerRadiusX="20" cornerRadiusY="20" />
+            <Complication type="SHORT_TEXT">
+                <PartText x="0" y="6" width="124" height="22">
+                    <Text align="CENTER" ellipsis="TRUE">
+                        <Font family="SYNC_TO_DEVICE" size="13" weight="NORMAL" color="[CONFIGURATION.accent_color]">
+                            <Template>%s<Parameter expression="[COMPLICATION.TITLE]" /></Template>
+                        </Font>
+                    </Text>
+                </PartText>
+                <PartText x="0" y="28" width="124" height="30">
+                    <Text align="CENTER" ellipsis="TRUE">
+                        <Font family="SYNC_TO_DEVICE" size="20" weight="BOLD" color="#FFFFFFFF">
+                            <Template>%s<Parameter expression="[COMPLICATION.TEXT]" /></Template>
+                        </Font>
+                    </Text>
+                </PartText>
+            </Complication>
+            <Complication type="RANGED_VALUE">
+                <PartText x="0" y="6" width="124" height="22">
+                    <Text align="CENTER" ellipsis="TRUE">
+                        <Font family="SYNC_TO_DEVICE" size="13" weight="NORMAL" color="[CONFIGURATION.accent_color]">
+                            <Template>%s<Parameter expression="[COMPLICATION.TITLE]" /></Template>
+                        </Font>
+                    </Text>
+                </PartText>
+                <PartText x="0" y="28" width="124" height="30">
+                    <Text align="CENTER" ellipsis="TRUE">
+                        <Font family="SYNC_TO_DEVICE" size="20" weight="BOLD" color="#FFFFFFFF">
+                            <Template>%s<Parameter expression="[COMPLICATION.TEXT]" /></Template>
+                        </Font>
+                    </Text>
+                </PartText>
+            </Complication>
+        </ComplicationSlot>
+
+        <!-- Slot 2: Right Complication (Default: Energy Score) -->
+        <ComplicationSlot
+            slotId="2"
+            name="slot_right"
+            displayName="slot_right_name"
+            isCustomizable="TRUE"
+            supportedTypes="SHORT_TEXT RANGED_VALUE"
+            x="288"
+            y="286"
+            width="124"
+            height="64">
+            <Variant mode="AMBIENT" target="alpha" value="180" />
+            <DefaultProviderPolicy
+                primaryProvider="com.bridge.personal.wear/.complications.EnergyScoreComplicationService"
+                primaryProviderType="SHORT_TEXT"
+                defaultSystemProvider="STEP_COUNT"
+                defaultSystemProviderType="SHORT_TEXT" />
+            <BoundingRoundBox x="288" y="286" width="124" height="64" cornerRadiusX="20" cornerRadiusY="20" />
+            <Complication type="SHORT_TEXT">
+                <PartText x="0" y="6" width="124" height="22">
+                    <Text align="CENTER" ellipsis="TRUE">
+                        <Font family="SYNC_TO_DEVICE" size="13" weight="NORMAL" color="[CONFIGURATION.accent_color]">
+                            <Template>%s<Parameter expression="[COMPLICATION.TITLE]" /></Template>
+                        </Font>
+                    </Text>
+                </PartText>
+                <PartText x="0" y="28" width="124" height="30">
+                    <Text align="CENTER" ellipsis="TRUE">
+                        <Font family="SYNC_TO_DEVICE" size="20" weight="BOLD" color="#FFFFFFFF">
+                            <Template>%s<Parameter expression="[COMPLICATION.TEXT]" /></Template>
+                        </Font>
+                    </Text>
+                </PartText>
+            </Complication>
+            <Complication type="RANGED_VALUE">
+                <PartText x="0" y="6" width="124" height="22">
+                    <Text align="CENTER" ellipsis="TRUE">
+                        <Font family="SYNC_TO_DEVICE" size="13" weight="NORMAL" color="[CONFIGURATION.accent_color]">
+                            <Template>%s<Parameter expression="[COMPLICATION.TITLE]" /></Template>
+                        </Font>
+                    </Text>
+                </PartText>
+                <PartText x="0" y="28" width="124" height="30">
+                    <Text align="CENTER" ellipsis="TRUE">
+                        <Font family="SYNC_TO_DEVICE" size="20" weight="BOLD" color="#FFFFFFFF">
+                            <Template>%s<Parameter expression="[COMPLICATION.TEXT]" /></Template>
+                        </Font>
+                    </Text>
+                </PartText>
+            </Complication>
+        </ComplicationSlot>
+
+        <!-- Slot 3: Bottom Complication (Default: Water) -->
+        <ComplicationSlot
+            slotId="3"
+            name="slot_bottom"
+            displayName="slot_bottom_name"
+            isCustomizable="TRUE"
+            supportedTypes="SHORT_TEXT RANGED_VALUE"
+            x="163"
+            y="344"
+            width="124"
+            height="64">
+            <Variant mode="AMBIENT" target="alpha" value="180" />
+            <DefaultProviderPolicy
+                primaryProvider="com.bridge.personal.wear/.complications.WaterStepsComplicationService"
+                primaryProviderType="SHORT_TEXT"
+                defaultSystemProvider="DATE"
+                defaultSystemProviderType="SHORT_TEXT" />
+            <BoundingRoundBox x="163" y="344" width="124" height="64" cornerRadiusX="20" cornerRadiusY="20" />
+            <Complication type="SHORT_TEXT">
+                <PartText x="0" y="6" width="124" height="22">
+                    <Text align="CENTER" ellipsis="TRUE">
+                        <Font family="SYNC_TO_DEVICE" size="13" weight="NORMAL" color="[CONFIGURATION.accent_color]">
+                            <Template>%s<Parameter expression="[COMPLICATION.TITLE]" /></Template>
+                        </Font>
+                    </Text>
+                </PartText>
+                <PartText x="0" y="28" width="124" height="30">
+                    <Text align="CENTER" ellipsis="TRUE">
+                        <Font family="SYNC_TO_DEVICE" size="20" weight="BOLD" color="#FFFFFFFF">
+                            <Template>%s<Parameter expression="[COMPLICATION.TEXT]" /></Template>
+                        </Font>
+                    </Text>
+                </PartText>
+            </Complication>
+            <Complication type="RANGED_VALUE">
+                <PartText x="0" y="6" width="124" height="22">
+                    <Text align="CENTER" ellipsis="TRUE">
+                        <Font family="SYNC_TO_DEVICE" size="13" weight="NORMAL" color="[CONFIGURATION.accent_color]">
+                            <Template>%s<Parameter expression="[COMPLICATION.TITLE]" /></Template>
+                        </Font>
+                    </Text>
+                </PartText>
+                <PartText x="0" y="28" width="124" height="30">
+                    <Text align="CENTER" ellipsis="TRUE">
+                        <Font family="SYNC_TO_DEVICE" size="20" weight="BOLD" color="#FFFFFFFF">
+                            <Template>%s<Parameter expression="[COMPLICATION.TEXT]" /></Template>
+                        </Font>
+                    </Text>
+                </PartText>
+            </Complication>
+        </ComplicationSlot>
+    </Scene>
+</WatchFace>
