@@ -649,6 +649,8 @@ class BridgeForegroundService : Service() {
         sendL2capPacket(PacketType.MUTE_RULE, json.toByteArray(Charsets.UTF_8))
     }
 
+    fun muteAppFromWatch(bundleId: String) = muteAppTemporarilyFromWatch(bundleId, 3_600_000L)
+
     fun muteAppTemporarilyFromWatch(bundleId: String, durationMs: Long = 3_600_000L) {
         if (bundleId.isBlank()) return
         val expiresAt = System.currentTimeMillis() + durationMs
@@ -932,6 +934,11 @@ class BridgeForegroundService : Service() {
             PacketType.QR_WALLET_SYNC -> {
                 getSharedPreferences("bridge_lifestyle", Context.MODE_PRIVATE)
                     .edit().putString("qr_wallet_json", String(frame.payload, Charsets.UTF_8)).apply()
+            }
+            PacketType.WATCHFACE_CONFIG -> {
+                val obj = JSONObject(String(frame.payload, Charsets.UTF_8))
+                com.bridge.personal.wear.watchface.WatchFaceConfigStore.saveFromJson(this, obj)
+                Log.i(TAG, "Updated WatchFaceConfig: style=${obj.optString("style")}")
             }
         }
     }

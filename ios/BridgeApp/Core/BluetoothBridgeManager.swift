@@ -88,6 +88,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     @Published var powerPreset: String = UserDefaults.standard.string(forKey: "bridge_power_preset") ?? "balanced"
     @Published var backgroundKeepAliveEnabled: Bool = UserDefaults.standard.bool(forKey: "bridge_ios_bg_keep_alive")
     @Published var qrWalletCards: [QrWalletCard] = []
+    @Published var watchFaceConfig: WatchFaceConfig = WatchFaceConfig()
     @Published private(set) var isFindingIphone: Bool = false
     @Published var lastBackupStatusText: String = ""
     @Published private(set) var watchRssiDbm: Int = 0
@@ -157,6 +158,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
         loadAlarms()
         loadMuteRules()
         loadQrWalletCards()
+        loadWatchFaceConfig()
         UNUserNotificationCenter.current().delegate = self
         requestLocalNotificationPermission()
 
@@ -1396,32 +1398,6 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
         isFindingIphone = false
         if backgroundKeepAliveEnabled {
             startSilentKeepAlive()
-        }
-        NotificationCenter.default.addObserver(
-            forName: Notification.Name("BridgeApplyFocusDnd"),
-            object: nil,
-            queue: .main
-        ) { [weak self] note in
-            let dnd = note.userInfo?["dnd"] as? Bool ?? false
-            let dim = note.userInfo?["bedtimeDim"] as? Bool ?? true
-            self?.sendFocusDndSync(dndEnabled: dnd, bedtimeDim: dim)
-        }
-        NotificationCenter.default.addObserver(
-            forName: Notification.Name("BridgeApplyPowerPreset"),
-            object: nil,
-            queue: .main
-        ) { [weak self] note in
-            if let preset = note.userInfo?["preset"] as? String {
-                self?.setPowerPreset(preset)
-            }
-        }
-        NotificationCenter.default.addObserver(
-            forName: Notification.Name("BridgeAddWater250"),
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            self?.healthKit.addWater(deltaMl: 250)
-            self?.syncHealthSummaryToWatch()
         } else {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
@@ -1525,12 +1501,6 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
             append()
         } else {
             DispatchQueue.main.async(execute: append)
-        }
-    }
-
-    func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
-        if error == nil {
-            watchRssiDbm = RSSI.intValue
         }
     }
 }
@@ -1836,6 +1806,7 @@ extension BluetoothBridgeManager: CBPeripheralDelegate {
         syncSavedUserProfileToWatch()
         saveAndSyncQrWallet()
         syncCalendarAndWeatherToWatch()
+        sendWatchFaceConfigToWatch()
         refreshRssi()
         if !activeBlePhotoQueue.isEmpty {
             let pending = activeBlePhotoQueue
@@ -1883,12 +1854,6 @@ extension BluetoothBridgeManager: StreamDelegate {
             while let frame = L2capFraming.decodeNext(from: &incomingBuffer) {
                 handleIncomingFrame(frame)
             }
-        }
-    }
-
-    func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
-        if error == nil {
-            watchRssiDbm = RSSI.intValue
         }
     }
 }

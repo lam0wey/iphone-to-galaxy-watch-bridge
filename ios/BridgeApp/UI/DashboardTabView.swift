@@ -3,6 +3,7 @@ import SwiftUI
 struct DashboardTabView: View {
     @ObservedObject var bridge: BluetoothBridgeManager
     @State private var findWatchActive = false
+    @State private var showWatchFaceStudio = false
     @AppStorage("bridge_watch_brightness") private var watchBrightness: Double = 140
     @AppStorage("bridge_watch_timeout_ms") private var watchTimeoutMs: Int = 15000
 
@@ -11,6 +12,7 @@ struct DashboardTabView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     watchHeroCard
+                    watchFaceStudioCard
                     quickActionsGrid
                     hardwareCard
                 }
@@ -20,7 +22,39 @@ struct DashboardTabView: View {
             }
             .scrollContentBackground(.hidden)
             .navigationTitle("Часы")
+            .sheet(isPresented: $showWatchFaceStudio) {
+                WatchFaceStudioView(bridge: bridge)
+            }
         }
+    }
+
+    private var watchFaceStudioCard: some View {
+        Button {
+            showWatchFaceStudio = true
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "applewatch.watchface")
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(.cyan)
+                    .frame(width: 44, height: 44)
+                    .background(Color.cyan.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Конструктор циферблатов")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                    Text("Стили Apple / Samsung, цвета и слоты")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(16)
+            .liquidGlass(cornerRadius: 20)
+        }
+        .buttonStyle(.plain)
     }
 
     private var watchHeroCard: some View {

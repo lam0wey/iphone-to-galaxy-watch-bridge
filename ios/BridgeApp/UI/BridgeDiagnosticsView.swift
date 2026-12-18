@@ -19,7 +19,7 @@ struct BridgeDiagnosticsView: View {
             .navigationTitle("Состояние моста")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button("Готово") { dismiss() }
                 }
             }

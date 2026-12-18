@@ -90,3 +90,5 @@
 * Шаги / калории / дистанция: `gw7_<metric>_<bucketStartEpochSec>` (бакеты по 60–300 сек).
 * Пульс / SpO2 / HRV / температура: `gw7_<metric>_<timestampMs>`.
 * Тренировки: `gw7_workout_<uuid>`.
+
+- `0x75` `WATCHFACE_CONFIG` (iPhone → Watch): JSON `{ "style": "modular|california|infograph|numeric_duo|solar_glow|minimal_analog", "theme": "oled_black|graphite|deep_blue|warm_obsidian", "accentHex": "#38BDF8", "font": "sans|rounded|mono|serif", "timeScale": 1.0, "showSeconds": true, "use24Hour": true, "topSlot": "date|steps|hr|watch_bat|iphone_bat|energy|water|sleep|weather|none", "leftSlot": "...", "rightSlot": "..." }`

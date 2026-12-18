@@ -52,7 +52,7 @@ struct QrWalletView: View {
             .navigationTitle("QR-кошелёк")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button("Готово") { dismiss() }
                 }
             }

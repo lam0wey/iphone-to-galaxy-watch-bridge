@@ -46,6 +46,7 @@ enum BridgePacketType: UInt8 {
     case cameraPreviewFrame = 0x72
     case cameraControl = 0x73
     case qrWalletSync = 0x74
+    case watchFaceConfig = 0x75
 }
 
 struct BridgeFrame {

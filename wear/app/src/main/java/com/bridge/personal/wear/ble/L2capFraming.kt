@@ -52,6 +52,7 @@ object PacketType {
     const val CAMERA_PREVIEW_FRAME: Byte = 0x72
     const val CAMERA_CONTROL: Byte = 0x73
     const val QR_WALLET_SYNC: Byte = 0x74
+    const val WATCHFACE_CONFIG: Byte = 0x75
 }
 
 data class BridgeFrame(

@@ -44,7 +44,7 @@ struct OnboardingChecklistView: View {
             .navigationTitle("Чек-лист настройки")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button("Готово") { dismiss() }
                 }
             }
