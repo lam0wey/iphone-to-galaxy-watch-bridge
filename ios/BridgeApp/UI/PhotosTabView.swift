@@ -1,10 +1,12 @@
 import Photos
 import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct PhotosTabView: View {
     @ObservedObject var bridge: BluetoothBridgeManager
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
+    @State private var showFilesImporter = false
     @State private var useWifiTurbo = false
     @State private var exportStatusText: String = ""
 
@@ -109,6 +111,58 @@ struct PhotosTabView: View {
                         bridge.sendPhotosLossless(prepared, useWifiTurbo: useWifiTurbo)
                     }
                     selectedPhotoItems = []
+                }
+            }
+
+            Button {
+                showFilesImporter = true
+            } label: {
+                HStack {
+                    Image(systemName: "folder.badge.plus")
+                        .font(.title3)
+                    Text("Выбрать из «Файлов»")
+                        .font(.headline)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .foregroundStyle(.white)
+                .background(
+                    bridge.l2capReady ? Color.blue.opacity(0.32) : Color.gray.opacity(0.35),
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.8)
+                }
+            }
+            .disabled(!bridge.l2capReady)
+            .fileImporter(
+                isPresented: $showFilesImporter,
+                allowedContentTypes: [.image],
+                allowsMultipleSelection: true
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    guard !urls.isEmpty else { return }
+                    Task { @MainActor in
+                        var prepared: [PreparedOriginalPhoto] = []
+                        let total = urls.count
+                        for (idx, url) in urls.enumerated() {
+                            exportStatusText = "Подготовка \(idx + 1) из \(total)..."
+                            if let p = try? await PhotoExportHelper.exportOriginal(from: url, index: idx) {
+                                prepared.append(p)
+                            }
+                        }
+                        exportStatusText = ""
+                        prepared.sort {
+                            $0.fileName.localizedStandardCompare($1.fileName) == .orderedAscending
+                        }
+                        if !prepared.isEmpty {
+                            bridge.sendPhotosLossless(prepared, useWifiTurbo: useWifiTurbo)
+                        }
+                    }
+                case .failure(let err):
+                    exportStatusText = "Ошибка: \(err.localizedDescription)"
                 }
             }
 

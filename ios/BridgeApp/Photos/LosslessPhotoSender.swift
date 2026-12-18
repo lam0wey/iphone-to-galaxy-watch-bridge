@@ -3,6 +3,7 @@ import Foundation
 import Photos
 import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct PreparedOriginalPhoto {
     let transferId: UUID
@@ -35,6 +36,37 @@ enum PhotoExportHelper {
             }
         }
         let fileName = resolvedName ?? String(format: "%03d_IMG.%@", index + 1, ext)
+
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(transferId.uuidString).\(ext)")
+        try rawData.write(to: tempURL, options: .atomic)
+
+        let digest = SHA256.hash(data: rawData)
+        let shaHex = digest.map { String(format: "%02x", $0) }.joined()
+
+        return PreparedOriginalPhoto(
+            transferId: transferId,
+            fileName: fileName,
+            mimeType: mime,
+            fileURL: tempURL,
+            sizeBytes: Int64(rawData.count),
+            sha256: shaHex
+        )
+    }
+
+    static func exportOriginal(from fileURL: URL, index: Int) async throws -> PreparedOriginalPhoto {
+        let accessed = fileURL.startAccessingSecurityScopedResource()
+        defer {
+            if accessed {
+                fileURL.stopAccessingSecurityScopedResource()
+            }
+        }
+        let rawData = try Data(contentsOf: fileURL)
+        let transferId = UUID()
+        let rawExt = fileURL.pathExtension.lowercased()
+        let ext = rawExt.isEmpty ? "jpg" : rawExt
+        let mime = UTType(filenameExtension: ext)?.preferredMIMEType ?? "image/jpeg"
+        let lastComponent = fileURL.lastPathComponent
+        let fileName = lastComponent.isEmpty ? String(format: "%03d_FILE.%@", index + 1, ext) : lastComponent
 
         let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(transferId.uuidString).\(ext)")
         try rawData.write(to: tempURL, options: .atomic)
