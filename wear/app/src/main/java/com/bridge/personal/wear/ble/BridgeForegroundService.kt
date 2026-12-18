@@ -158,7 +158,7 @@ class BridgeForegroundService : Service() {
                 if (System.currentTimeMillis() - lastL2capTxMs >= interval) {
                     val ping = JSONObject()
                         .put("ts", System.currentTimeMillis())
-                        .put("protocolVersion", L2capFraming.PROTOCOL_VERSION)
+                        .put("protocolVersion", PacketType.PROTOCOL_VERSION)
                         .toString()
                     sendL2capPacket(PacketType.HELLO, ping.toByteArray(Charsets.UTF_8))
                 }
@@ -796,7 +796,7 @@ class BridgeForegroundService : Service() {
         val now = System.currentTimeMillis()
         val uptimeSec = if (BridgeRepository.sessionStartedMs > 0L) ((now - BridgeRepository.sessionStartedMs) / 1000L).coerceAtLeast(0L) else 0L
         val json = JSONObject().apply {
-            put("protocolVersion", L2capFraming.PROTOCOL_VERSION)
+            put("protocolVersion", PacketType.PROTOCOL_VERSION)
             put("gattConnected", connectedIphone != null)
             put("l2capConnected", l2capServer != null && connectedIphone != null)
             put("ancsReady", BridgeRepository.ancsReady)
