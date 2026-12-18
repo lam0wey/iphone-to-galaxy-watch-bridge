@@ -23,13 +23,12 @@ Smartwatches and smartphones from different ecosystems are artificially walled o
 
 <table>
   <tr>
-    <td align="center"><b>iPhone — Dashboard</b><br><img src="assets/screenshots/ios-dashboard.jpg" width="210" /></td>
-    <td align="center"><b>iPhone — Watch Face Studio</b><br><img src="assets/screenshots/ios-watchface-studio.jpg" width="210" /></td>
-    <td align="center"><b>iPhone — Controls & Filters</b><br><img src="assets/screenshots/ios-controls.jpg" width="210" /></td>
+    <td align="center"><b>iPhone — Dashboard</b><br><img src="assets/screenshots/ios-dashboard.jpg" width="240" /></td>
+    <td align="center"><b>iPhone — Watch Face Studio</b><br><img src="assets/screenshots/ios-watchface-studio.jpg" width="240" /></td>
   </tr>
   <tr>
-    <td align="center"><b>Galaxy Watch 7 — Bridge Watch</b><br><img src="assets/screenshots/watch-app.jpg" width="210" /></td>
-    <td align="center" colspan="2"><b>Galaxy Watch 7 — System Watch Face Bridge Studio (WFF v2)</b><br><img src="assets/screenshots/watch-wff-face.jpg" width="230" /></td>
+    <td align="center"><b>Galaxy Watch 7 — Bridge Watch</b><br><img src="assets/screenshots/watch-app.jpg" width="240" /></td>
+    <td align="center"><b>Galaxy Watch 7 — Bridge Studio (WFF v2)</b><br><img src="assets/screenshots/watch-wff-face.jpg" width="240" /></td>
   </tr>
 </table>
 
