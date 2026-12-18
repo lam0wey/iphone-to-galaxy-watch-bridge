@@ -69,6 +69,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     @Published var alarms: [BridgeAlarm] = []
     @Published var mutedBundleIds: Set<String> = []
     @Published var allowedBundleIds: Set<String> = []
+    @Published var tempMutedUntilMs: [String: Int64] = [:]
     @Published var muteAll: Bool = false
     @Published private(set) var discoveredBundleIds: Set<String> = []
     @Published private(set) var watchFreeStorageMb: Int = -1
@@ -1260,6 +1261,13 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
             if let obj = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any],
                let bundleId = obj["bundleId"] as? String,
                let muted = obj["muted"] as? Bool {
+                let expiresAt = (obj["expiresAtMs"] as? NSNumber)?.int64Value ?? 0
+                if expiresAt > 0 && muted {
+                    tempMutedUntilMs[bundleId] = expiresAt
+                    log("Muted \(bundleId) for 1h")
+                    return
+                }
+                tempMutedUntilMs.removeValue(forKey: bundleId)
                 if bundleId == "*" {
                     muteAll = muted
                 } else if muted {

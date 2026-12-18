@@ -287,6 +287,9 @@ class BridgeForegroundService : Service() {
                     sendDiscoveredApps()
                 }
                 BridgeRepository.addOrUpdateNotification(notif)
+                OtpCodeParser.extractOtp(notif.title, notif.message)?.let { code ->
+                    BridgeRepository.setActiveOtpCode(code)
+                }
                 if (!BridgeRepository.isMuted(notif.appId) && !isQuietModeActive()) {
                     postWearNotification(notif)
                 }
@@ -646,11 +649,15 @@ class BridgeForegroundService : Service() {
         sendL2capPacket(PacketType.MUTE_RULE, json.toByteArray(Charsets.UTF_8))
     }
 
-    fun muteAppFromWatch(bundleId: String) {
+    fun muteAppTemporarilyFromWatch(bundleId: String, durationMs: Long = 3_600_000L) {
         if (bundleId.isBlank()) return
-        BridgeRepository.setMuteRule(bundleId, true)
-        BridgeRepository.saveMutePrefs(this)
-        val json = JSONObject().put("bundleId", bundleId).put("muted", true).toString()
+        val expiresAt = System.currentTimeMillis() + durationMs
+        BridgeRepository.setMuteRule(bundleId, true, expiresAt)
+        val json = JSONObject()
+            .put("bundleId", bundleId)
+            .put("muted", true)
+            .put("expiresAtMs", expiresAt)
+            .toString()
         sendL2capPacket(PacketType.MUTE_RULE, json.toByteArray(Charsets.UTF_8))
     }
 
@@ -825,7 +832,11 @@ class BridgeForegroundService : Service() {
             }
             PacketType.MUTE_RULE -> {
                 val obj = JSONObject(String(frame.payload, Charsets.UTF_8))
-                BridgeRepository.setMuteRule(obj.getString("bundleId"), obj.getBoolean("muted"))
+                BridgeRepository.setMuteRule(
+                    obj.getString("bundleId"),
+                    obj.getBoolean("muted"),
+                    obj.optLong("expiresAtMs", 0L)
+                )
                 BridgeRepository.saveMutePrefs(this)
             }
             PacketType.PHOTO_META -> photoReceiver.handleMeta(frame.payload)
@@ -1342,11 +1353,18 @@ class BridgeForegroundService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
+        val burst = NotificationBurstThrottler.evaluate(notif.appId)
+        val bodyText = if (burst.burstCount > 1) {
+            "(${burst.burstCount}) ${notif.message.ifBlank { notif.subtitle }}"
+        } else {
+            notif.message.ifBlank { notif.subtitle }
+        }
         val builder = NotificationCompat.Builder(this, CHANNEL_ANCS)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("${appMeta.displayName}: ${notif.title}")
-            .setContentText(notif.message.ifBlank { notif.subtitle })
+            .setContentText(bodyText)
             .setColor(appMeta.colorHex)
+            .setSilent(!burst.shouldVibrate)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Dismiss", dismissIntent)
             .setAutoCancel(true)
 

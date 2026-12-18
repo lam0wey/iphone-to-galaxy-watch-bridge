@@ -70,6 +70,12 @@ object BridgeRepository {
     private val _discoveredBundleIds = MutableStateFlow<Set<String>>(emptySet())
     val discoveredBundleIds: StateFlow<Set<String>> = _discoveredBundleIds.asStateFlow()
 
+    private val _tempMutedUntilMs = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val tempMutedUntilMs: StateFlow<Map<String, Long>> = _tempMutedUntilMs.asStateFlow()
+
+    private val _activeOtpCode = MutableStateFlow<String?>(null)
+    val activeOtpCode: StateFlow<String?> = _activeOtpCode.asStateFlow()
+
     private val _clipboardText = MutableStateFlow<String>("")
     val clipboardText: StateFlow<String> = _clipboardText.asStateFlow()
 
@@ -121,11 +127,16 @@ object BridgeRepository {
         _iphoneBattery.value = info
     }
 
-    fun setMuteRule(bundleId: String, muted: Boolean) {
+    fun setMuteRule(bundleId: String, muted: Boolean, expiresAtMs: Long = 0L) {
         if (bundleId == "*") {
             _muteAll.value = muted
             return
         }
+        if (expiresAtMs > System.currentTimeMillis() && muted) {
+            _tempMutedUntilMs.update { it + (bundleId to expiresAtMs) }
+            return
+        }
+        _tempMutedUntilMs.update { it - bundleId }
         if (muted) {
             _mutedBundleIds.update { it + bundleId }
             _allowedBundleIds.update { it - bundleId }
@@ -135,7 +146,16 @@ object BridgeRepository {
         }
     }
 
+    fun setActiveOtpCode(code: String?) {
+        _activeOtpCode.value = code
+    }
+
     fun isMuted(bundleId: String): Boolean {
+        val tempExp = _tempMutedUntilMs.value[bundleId]
+        if (tempExp != null) {
+            if (System.currentTimeMillis() < tempExp) return true
+            _tempMutedUntilMs.update { it - bundleId }
+        }
         return if (_muteAll.value) {
             !_allowedBundleIds.value.contains(bundleId)
         } else {
