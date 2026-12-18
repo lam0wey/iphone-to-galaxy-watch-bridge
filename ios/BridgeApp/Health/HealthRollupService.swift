@@ -16,6 +16,10 @@ struct DailyRollupRecord: Codable, Identifiable {
     var workoutCount: Int
     var workoutMinutes: Int
     var workoutCalories: Double
+    var hrCount: Int? = nil
+    var hrvCount: Int? = nil
+    var spo2Count: Int? = nil
+    var skinTempCount: Int? = nil
 }
 
 struct PeriodRollupRecord: Codable, Identifiable {
@@ -46,12 +50,14 @@ struct HealthRollupArchive: Codable {
 enum HealthRollupService {
     private static let dayFormatter: DateFormatter = {
         let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
         df.dateFormat = "yyyy_MM_dd"
         return df
     }()
 
     private static let monthFormatter: DateFormatter = {
         let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
         df.dateFormat = "yyyy-MM"
         return df
     }()
@@ -62,8 +68,9 @@ enum HealthRollupService {
         existingArchive: HealthRollupArchive,
         now: Date = Date()
     ) -> (retainedSamples: [IncomingHealthSample], retainedWorkouts: [IncomingWorkoutRecord], updatedArchive: HealthRollupArchive) {
-        let rawCutoffMs = Int64(now.addingTimeInterval(-30 * 86400).timeIntervalSince1970 * 1000)
-        let dailyCutoffMs = Int64(now.addingTimeInterval(-180 * 86400).timeIntervalSince1970 * 1000)
+        let cal = Calendar.current
+        let rawCutoffMs = Int64(cal.startOfDay(for: now.addingTimeInterval(-30 * 86400)).timeIntervalSince1970 * 1000)
+        let dailyCutoffMs = Int64(cal.startOfDay(for: now.addingTimeInterval(-180 * 86400)).timeIntervalSince1970 * 1000)
 
         var retainedSamples: [IncomingHealthSample] = []
         var agedSamplesByDay: [String: [IncomingHealthSample]] = [:]
@@ -129,7 +136,30 @@ enum HealthRollupService {
                 prev.sleepMinutes += sleepMins
                 if let mn = hrs.min() { prev.hrMin = prev.hrMin > 0 ? min(prev.hrMin, mn) : mn }
                 if let mx = hrs.max() { prev.hrMax = max(prev.hrMax, mx) }
-                if !hrs.isEmpty { prev.hrAvg = (prev.hrAvg + hrs.reduce(0, +) / Double(hrs.count)) / (prev.hrAvg > 0 ? 2.0 : 1.0) }
+                if !hrs.isEmpty {
+                    let oldC = prev.hrCount ?? (prev.hrAvg > 0 ? 1 : 0)
+                    let newC = hrs.count
+                    prev.hrAvg = (prev.hrAvg * Double(oldC) + hrs.reduce(0, +)) / Double(oldC + newC)
+                    prev.hrCount = oldC + newC
+                }
+                if !hrvs.isEmpty {
+                    let oldC = prev.hrvCount ?? (prev.hrvAvg > 0 ? 1 : 0)
+                    let newC = hrvs.count
+                    prev.hrvAvg = (prev.hrvAvg * Double(oldC) + hrvs.reduce(0, +)) / Double(oldC + newC)
+                    prev.hrvCount = oldC + newC
+                }
+                if !spo2s.isEmpty {
+                    let oldC = prev.spo2Count ?? (prev.spo2Avg > 0 ? 1 : 0)
+                    let newC = spo2s.count
+                    prev.spo2Avg = (prev.spo2Avg * Double(oldC) + spo2s.reduce(0, +)) / Double(oldC + newC)
+                    prev.spo2Count = oldC + newC
+                }
+                if !temps.isEmpty {
+                    let oldC = prev.skinTempCount ?? (prev.skinTempAvg > 0 ? 1 : 0)
+                    let newC = temps.count
+                    prev.skinTempAvg = (prev.skinTempAvg * Double(oldC) + temps.reduce(0, +)) / Double(oldC + newC)
+                    prev.skinTempCount = oldC + newC
+                }
                 prev.workoutCount += dayWorkouts.count
                 prev.workoutMinutes += wMins
                 prev.workoutCalories += wCals
@@ -150,7 +180,11 @@ enum HealthRollupService {
                     skinTempAvg: temps.isEmpty ? 0 : temps.reduce(0, +) / Double(temps.count),
                     workoutCount: dayWorkouts.count,
                     workoutMinutes: wMins,
-                    workoutCalories: wCals
+                    workoutCalories: wCals,
+                    hrCount: hrs.count,
+                    hrvCount: hrvs.count,
+                    spo2Count: spo2s.count,
+                    skinTempCount: temps.count
                 )
             }
         }
@@ -166,28 +200,55 @@ enum HealthRollupService {
                 }
             }
             for (mKey, recs) in byMonth {
-                let count = Double(max(recs.count, 1))
-                let hrs = recs.map(\.hrAvg).filter { $0 > 0 }
-                let hrvs = recs.map(\.hrvAvg).filter { $0 > 0 }
-                let minHr = recs.map(\.hrMin).filter { $0 > 0 }.min() ?? 0
-                let maxHr = recs.map(\.hrMax).max() ?? 0
-                let pStart = recs.map(\.dayStartMs).min() ?? 0
-                let pEnd = recs.map(\.dayStartMs).max() ?? 0
-                archive.periodRollups[mKey] = PeriodRollupRecord(
-                    id: mKey,
-                    periodStartMs: pStart,
-                    periodEndMs: pEnd,
-                    daysCount: recs.count,
-                    stepsAvg: recs.reduce(0.0) { $0 + $1.stepsSum } / count,
-                    caloriesAvg: recs.reduce(0.0) { $0 + $1.caloriesSum } / count,
-                    sleepMinutesAvg: recs.reduce(0) { $0 + $1.sleepMinutes } / max(recs.count, 1),
-                    hrAvg: hrs.isEmpty ? 0 : hrs.reduce(0, +) / Double(hrs.count),
-                    hrMin: minHr,
-                    hrMax: maxHr,
-                    hrvAvg: hrvs.isEmpty ? 0 : hrvs.reduce(0, +) / Double(hrvs.count),
-                    workoutCount: recs.reduce(0) { $0 + $1.workoutCount },
-                    workoutMinutes: recs.reduce(0) { $0 + $1.workoutMinutes }
-                )
+                let batchCount = max(recs.count, 1)
+                let batchStepsAvg = recs.reduce(0.0) { $0 + $1.stepsSum } / Double(batchCount)
+                let batchCalAvg = recs.reduce(0.0) { $0 + $1.caloriesSum } / Double(batchCount)
+                let batchSleepAvg = recs.reduce(0) { $0 + $1.sleepMinutes } / batchCount
+                let batchHrAvg = hrs.isEmpty ? 0 : hrs.reduce(0, +) / Double(hrs.count)
+                let batchHrvAvg = hrvs.isEmpty ? 0 : hrvs.reduce(0, +) / Double(hrvs.count)
+                let batchWCount = recs.reduce(0) { $0 + $1.workoutCount }
+                let batchWMins = recs.reduce(0) { $0 + $1.workoutMinutes }
+
+                if var prev = archive.periodRollups[mKey] {
+                    let totalDays = max(prev.daysCount + recs.count, 1)
+                    prev.periodStartMs = min(prev.periodStartMs, pStart)
+                    prev.periodEndMs = max(prev.periodEndMs, pEnd)
+                    prev.stepsAvg = (prev.stepsAvg * Double(prev.daysCount) + batchStepsAvg * Double(recs.count)) / Double(totalDays)
+                    prev.caloriesAvg = (prev.caloriesAvg * Double(prev.daysCount) + batchCalAvg * Double(recs.count)) / Double(totalDays)
+                    prev.sleepMinutesAvg = (prev.sleepMinutesAvg * prev.daysCount + batchSleepAvg * recs.count) / totalDays
+                    if batchHrAvg > 0 {
+                        prev.hrAvg = prev.hrAvg > 0
+                            ? (prev.hrAvg * Double(prev.daysCount) + batchHrAvg * Double(recs.count)) / Double(totalDays)
+                            : batchHrAvg
+                    }
+                    if minHr > 0 { prev.hrMin = prev.hrMin > 0 ? min(prev.hrMin, minHr) : minHr }
+                    prev.hrMax = max(prev.hrMax, maxHr)
+                    if batchHrvAvg > 0 {
+                        prev.hrvAvg = prev.hrvAvg > 0
+                            ? (prev.hrvAvg * Double(prev.daysCount) + batchHrvAvg * Double(recs.count)) / Double(totalDays)
+                            : batchHrvAvg
+                    }
+                    prev.daysCount = totalDays
+                    prev.workoutCount += batchWCount
+                    prev.workoutMinutes += batchWMins
+                    archive.periodRollups[mKey] = prev
+                } else {
+                    archive.periodRollups[mKey] = PeriodRollupRecord(
+                        id: mKey,
+                        periodStartMs: pStart,
+                        periodEndMs: pEnd,
+                        daysCount: recs.count,
+                        stepsAvg: batchStepsAvg,
+                        caloriesAvg: batchCalAvg,
+                        sleepMinutesAvg: batchSleepAvg,
+                        hrAvg: batchHrAvg,
+                        hrMin: minHr,
+                        hrMax: maxHr,
+                        hrvAvg: batchHrvAvg,
+                        workoutCount: batchWCount,
+                        workoutMinutes: batchWMins
+                    )
+                }
             }
         }
 

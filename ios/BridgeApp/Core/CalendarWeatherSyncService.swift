@@ -19,7 +19,7 @@ struct WeatherSyncPayload: Codable {
 final class CalendarWeatherSyncService: NSObject, CLLocationManagerDelegate {
     private let eventStore = EKEventStore()
     private let locationManager = CLLocationManager()
-    private var weatherCompletion: ((WeatherSyncPayload?) -> Void)?
+    private var weatherCompletions: [(WeatherSyncPayload?) -> Void] = []
 
     override init() {
         super.init()
@@ -54,7 +54,8 @@ final class CalendarWeatherSyncService: NSObject, CLLocationManagerDelegate {
     }
 
     func fetchWeather(completion: @escaping (WeatherSyncPayload?) -> Void) {
-        weatherCompletion = completion
+        weatherCompletions.append(completion)
+        if weatherCompletions.count > 1 { return }
         let status = locationManager.authorizationStatus
         if status == .notDetermined {
             locationManager.requestWhenInUseAuthorization()
@@ -64,25 +65,41 @@ final class CalendarWeatherSyncService: NSObject, CLLocationManagerDelegate {
             locationManager.requestLocation()
         } else {
             // Fallback coordinates (Moscow) if location denied
-            queryOpenMeteo(lat: 55.7558, lon: 37.6173, completion: completion)
+            queryOpenMeteo(lat: 55.7558, lon: 37.6173)
+        }
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        guard !weatherCompletions.isEmpty else { return }
+        let status = manager.authorizationStatus
+        if status == .authorizedWhenInUse || status == .authorizedAlways {
+            manager.requestLocation()
+        } else if status == .denied || status == .restricted {
+            queryOpenMeteo(lat: 55.7558, lon: 37.6173)
         }
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard let loc = locations.last, let comp = weatherCompletion else { return }
-        weatherCompletion = nil
-        queryOpenMeteo(lat: loc.coordinate.latitude, lon: loc.coordinate.longitude, completion: comp)
+        guard !weatherCompletions.isEmpty, let loc = locations.last else { return }
+        queryOpenMeteo(lat: loc.coordinate.latitude, lon: loc.coordinate.longitude)
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        guard let comp = weatherCompletion else { return }
-        weatherCompletion = nil
-        queryOpenMeteo(lat: 55.7558, lon: 37.6173, completion: comp)
+        guard !weatherCompletions.isEmpty else { return }
+        queryOpenMeteo(lat: 55.7558, lon: 37.6173)
     }
 
-    private func queryOpenMeteo(lat: Double, lon: Double, completion: @escaping (WeatherSyncPayload?) -> Void) {
+    private func finishWeather(_ payload: WeatherSyncPayload?) {
+        DispatchQueue.main.async {
+            let callbacks = self.weatherCompletions
+            self.weatherCompletions.removeAll()
+            callbacks.forEach { $0(payload) }
+        }
+    }
+
+    private func queryOpenMeteo(lat: Double, lon: Double) {
         guard let url = URL(string: "https://api.open-meteo.com/v1/forecast?latitude=\(lat)&longitude=\(lon)&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1") else {
-            completion(nil)
+            finishWeather(nil)
             return
         }
         URLSession.shared.dataTask(with: url) { data, _, _ in
@@ -94,7 +111,7 @@ final class CalendarWeatherSyncService: NSObject, CLLocationManagerDelegate {
                   let daily = obj["daily"] as? [String: Any],
                   let maxArr = daily["temperature_2m_max"] as? [Double],
                   let minArr = daily["temperature_2m_min"] as? [Double] else {
-                DispatchQueue.main.async { completion(nil) }
+                self.finishWeather(nil)
                 return
             }
             let payload = WeatherSyncPayload(
@@ -104,7 +121,7 @@ final class CalendarWeatherSyncService: NSObject, CLLocationManagerDelegate {
                 conditionCode: code,
                 updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000)
             )
-            DispatchQueue.main.async { completion(payload) }
+            self.finishWeather(payload)
         }.resume()
     }
 }

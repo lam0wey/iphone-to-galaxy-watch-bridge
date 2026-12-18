@@ -1,5 +1,6 @@
 import AppIntents
 import Foundation
+import WidgetKit
 
 enum WatchPowerPreset: String, AppEnum {
     case eco
@@ -45,6 +46,7 @@ struct SetPowerPresetIntent: AppIntent {
     var preset: WatchPowerPreset
 
     func perform() async throws -> some IntentResult {
+        AppGroupStore.defaults.set(preset.rawValue, forKey: "pending_power_preset")
         NotificationCenter.default.post(
             name: Notification.Name("BridgeApplyPowerPreset"),
             object: nil,
@@ -63,6 +65,9 @@ struct AddWaterWidgetIntent: AppIntent {
         snap.waterMl += 250
         snap.updatedAt = Date()
         AppGroupStore.saveWidgetSnapshot(snap)
+        let prevDelta = AppGroupStore.defaults.integer(forKey: "pending_water_delta_ml")
+        AppGroupStore.defaults.set(prevDelta + 250, forKey: "pending_water_delta_ml")
+        WidgetCenter.shared.reloadAllTimelines()
         NotificationCenter.default.post(name: Notification.Name("BridgeAddWater250"), object: nil)
         return .result()
     }

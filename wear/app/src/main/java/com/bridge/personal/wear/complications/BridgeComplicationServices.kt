@@ -1,18 +1,43 @@
 package com.bridge.personal.wear.complications
 
 import android.app.PendingIntent
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import androidx.wear.watchface.complications.data.ComplicationData
 import androidx.wear.watchface.complications.data.ComplicationType
 import androidx.wear.watchface.complications.data.PlainComplicationText
 import androidx.wear.watchface.complications.data.RangedValueComplicationData
 import androidx.wear.watchface.complications.data.ShortTextComplicationData
+import androidx.wear.watchface.complications.datasource.ComplicationDataSourceService
+import androidx.wear.watchface.complications.datasource.ComplicationDataSourceUpdateRequester
 import androidx.wear.watchface.complications.datasource.ComplicationRequest
 import androidx.wear.watchface.complications.datasource.SuspendingComplicationDataSourceService
 import com.bridge.personal.wear.MainActivity
+import com.bridge.personal.wear.ble.AlarmItem
 import com.bridge.personal.wear.ble.BridgeRepository
 import com.bridge.personal.wear.ble.ConnectionState
 import com.bridge.personal.wear.tiles.WatchTileStore
+import java.time.ZonedDateTime
+import java.util.Locale
+
+object BridgeComplicationUpdater {
+    fun requestUpdate(context: Context, serviceClass: Class<out ComplicationDataSourceService>) {
+        runCatching {
+            ComplicationDataSourceUpdateRequester.create(
+                context,
+                ComponentName(context, serviceClass)
+            ).requestUpdateAll()
+        }
+    }
+
+    fun requestAllUpdates(context: Context) {
+        requestUpdate(context, IphoneBatteryComplicationService::class.java)
+        requestUpdate(context, EnergyScoreComplicationService::class.java)
+        requestUpdate(context, WaterStepsComplicationService::class.java)
+        requestUpdate(context, NextAlarmEventComplicationService::class.java)
+    }
+}
 
 private fun launchMainPendingIntent(service: SuspendingComplicationDataSourceService): PendingIntent =
     PendingIntent.getActivity(
@@ -127,9 +152,32 @@ class NextAlarmEventComplicationService : SuspendingComplicationDataSourceServic
         buildData(type, "08:00")
 
     override suspend fun onComplicationRequest(request: ComplicationRequest): ComplicationData? {
-        val nextAlarm = BridgeRepository.alarms.value.firstOrNull { it.enabled }
-        val text = nextAlarm?.let { String.format("%02d:%02d", it.hour, it.minute) } ?: "Нет"
+        val nextAlarm = findNextAlarm(BridgeRepository.alarms.value, ZonedDateTime.now())
+        val text = nextAlarm?.let { String.format(Locale.US, "%02d:%02d", it.hour, it.minute) } ?: "Нет"
         return buildData(request.complicationType, text)
+    }
+
+    companion object {
+        fun findNextAlarm(alarms: List<AlarmItem>, now: ZonedDateTime): AlarmItem? {
+            return alarms.filter { it.enabled }.minByOrNull { alarm ->
+                var candidate = now.withHour(alarm.hour).withMinute(alarm.minute).withSecond(0).withNano(0)
+                if (alarm.daysMask == 0) {
+                    if (!candidate.isAfter(now)) candidate = candidate.plusDays(1)
+                    candidate.toEpochSecond()
+                } else {
+                    var best = Long.MAX_VALUE
+                    for (offset in 0..7) {
+                        val d = candidate.plusDays(offset.toLong())
+                        val bit = 1 shl (d.dayOfWeek.value - 1) // Mon=1 -> bit 0
+                        if ((alarm.daysMask and bit) != 0 && d.isAfter(now)) {
+                            best = d.toEpochSecond()
+                            break
+                        }
+                    }
+                    best
+                }
+            }
+        }
     }
 
     private fun buildData(type: ComplicationType, text: String): ComplicationData? {

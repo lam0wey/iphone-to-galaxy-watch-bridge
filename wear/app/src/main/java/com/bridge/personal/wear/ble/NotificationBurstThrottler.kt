@@ -19,6 +19,12 @@ object NotificationBurstThrottler {
 
     @Synchronized
     fun evaluate(appId: String, nowMs: Long = System.currentTimeMillis(), windowMs: Long = 9_000L): Decision {
+        val it = buckets.entries.iterator()
+        while (it.hasNext()) {
+            if (nowMs - it.next().value.windowStartMs > windowMs) {
+                it.remove()
+            }
+        }
         val key = appId.ifBlank { "default" }
         val existing = buckets[key]
         if (existing == null || nowMs - existing.windowStartMs > windowMs) {

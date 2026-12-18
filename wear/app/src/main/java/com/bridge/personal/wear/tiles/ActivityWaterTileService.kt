@@ -20,7 +20,7 @@ class ActivityWaterTileService : TileService() {
             if (svc != null) {
                 svc.logWaterFromWatch(250, requestTileUpdate = false)
             } else {
-                WatchTileStore.incrementLocalWater(this, 250)
+                WatchTileStore.enqueuePendingWater(this, 250)
             }
         }
         val snap = WatchTileStore.load(this)

@@ -34,7 +34,7 @@ struct QrWalletView: View {
                         title = ""
                         codeValue = ""
                     }
-                    .disabled(title.isEmpty || codeValue.isEmpty)
+                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || codeValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
 
                 Section("Сохранённые карты (\(bridge.qrWalletCards.count))") {

@@ -1,6 +1,9 @@
 package com.bridge.personal.wear.watchface
 
 import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 
 data class WatchFaceConfig(
@@ -25,6 +28,9 @@ object WatchFaceConfigStore {
     var cachedConfig: WatchFaceConfig? = null
         private set
 
+    private val _configFlow = MutableStateFlow(WatchFaceConfig())
+    val configFlow: StateFlow<WatchFaceConfig> = _configFlow.asStateFlow()
+
     fun parseConfigJson(obj: JSONObject): WatchFaceConfig {
         val rawHex = obj.optString("accentHex", "#38BDF8").trim()
         val validHex = if (Regex("^#[0-9A-Fa-f]{6}$").matches(rawHex)) rawHex else "#38BDF8"
@@ -47,6 +53,7 @@ object WatchFaceConfigStore {
     fun saveFromJson(context: Context, obj: JSONObject): WatchFaceConfig {
         val parsed = parseConfigJson(obj)
         cachedConfig = parsed
+        _configFlow.value = parsed
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_JSON, obj.toString())
@@ -64,6 +71,7 @@ object WatchFaceConfigStore {
             runCatching { parseConfigJson(JSONObject(raw)) }.getOrDefault(WatchFaceConfig())
         }
         cachedConfig = parsed
+        _configFlow.value = parsed
         return parsed
     }
 }

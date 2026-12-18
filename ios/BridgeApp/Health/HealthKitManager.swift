@@ -545,7 +545,8 @@ final class HealthKitManager: ObservableObject {
         distance: Int,
         ext: ExtendedHealthMetrics,
         snap: HealthAnalyticsSnapshot,
-        ppgResp: PpgRespRecord?
+        ppgResp: PpgRespRecord?,
+        lastWorkoutOverride: IncomingWorkoutRecord? = nil
     ) -> DailyHealthSummary {
         let waterMl = UserDefaults.standard.integer(forKey: Self.waterDayKey())
         let savedBaseWater = UserDefaults.standard.integer(forKey: "bridge_water_base_goal_ml")
@@ -573,7 +574,7 @@ final class HealthKitManager: ObservableObject {
             vitalsItems.append(TileVitalItem(id: "v_resp", inRange: respOk, position: respPos))
         }
 
-        let lastW = localWorkouts.values.max(by: { $0.endMs < $1.endMs })
+        let lastW = lastWorkoutOverride
         let lastWMins = lastW.map { max(Int(($0.endMs - $0.startMs) / 60000), 1) } ?? 0
         let stages = snap.latestSleepStages
 
@@ -608,8 +609,14 @@ final class HealthKitManager: ObservableObject {
     }
 
     func refreshTodaySummary(completion: ((DailyHealthSummary) -> Void)?) {
-        let (local, ext, snap, ppg) = bufferQueue.sync {
-            (computeLocalSummaryLocked(), computeExtendedMetricsLocked(), computeAnalyticsLocked(), localPpgResp)
+        let (local, ext, snap, ppg, lastW) = bufferQueue.sync {
+            (
+                computeLocalSummaryLocked(),
+                computeExtendedMetricsLocked(),
+                computeAnalyticsLocked(),
+                localPpgResp,
+                localWorkouts.values.max(by: { $0.endMs < $1.endMs })
+            )
         }
         guard isAuthorized else {
             let enriched = buildEnrichedSummary(
@@ -618,7 +625,8 @@ final class HealthKitManager: ObservableObject {
                 distance: local.distanceMeters,
                 ext: ext,
                 snap: snap,
-                ppgResp: ppg
+                ppgResp: ppg,
+                lastWorkoutOverride: lastW
             )
             DispatchQueue.main.async {
                 self.todaySummary = enriched
@@ -814,7 +822,9 @@ final class HealthKitManager: ObservableObject {
             localEcgHistory.isEmpty &&
             localBiaHistory.isEmpty &&
             localPpgHistory.isEmpty &&
-            localSweatHistory.isEmpty
+            localSweatHistory.isEmpty &&
+            localRollupArchive.dailyRollups.isEmpty &&
+            localRollupArchive.periodRollups.isEmpty
         }
     }
 
@@ -973,7 +983,7 @@ final class HealthKitManager: ObservableObject {
             self.totalArchivedMonths = mCount
         }
         if let archData = try? JSONEncoder().encode(localRollupArchive) {
-            try? archData.write(to: rollupArchiveURL, options: .completeFileProtectionUntilFirstUserAuthentication)
+            try? archData.write(to: rollupArchiveURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         }
         let payload = BufferPayload(
             samples: Array(localSamples.values),

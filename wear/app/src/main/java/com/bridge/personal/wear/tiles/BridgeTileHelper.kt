@@ -96,5 +96,5 @@ internal object BridgeTileHelper {
     }
 
     fun versionFor(snapshot: WatchTileSnapshot): String =
-        "v_${snapshot.updatedAtMs}_${snapshot.totalSteps}_${snapshot.energyScore}_${snapshot.waterMl}_${snapshot.latestHrBpm}"
+        "v_${snapshot.hashCode()}"
 }

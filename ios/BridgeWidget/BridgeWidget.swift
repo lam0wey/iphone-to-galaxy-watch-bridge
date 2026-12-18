@@ -22,6 +22,15 @@ struct BridgeWidgetProvider: TimelineProvider {
     }
 }
 
+    func widgetBackground() -> some View {
+        if #available(iOS 17.0, *) {
+            return self.containerBackground(.fill.tertiary, for: .widget)
+        } else {
+            return self
+        }
+    }
+}
+
 struct BridgeWidgetEntryView: View {
     var entry: BridgeWidgetProvider.Entry
     @Environment(\.widgetFamily) var family
@@ -82,6 +91,7 @@ struct BridgeWidgetEntryView: View {
                 }
             }
             .padding()
+            .widgetBackground()
         }
     }
 }

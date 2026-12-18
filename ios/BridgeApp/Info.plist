@@ -47,6 +47,8 @@
 	<string>Доступ к фотоплёнке нужен для чтения оригинальных имён файлов и сортировки фото по названию при отправке на часы.</string>
 	<key>NSCalendarsUsageDescription</key>
 	<string>Доступ к календарю нужен для показа ближайших событий на Galaxy Watch 7.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Доступ к календарю нужен для показа ближайших событий на Galaxy Watch 7.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Геопозиция используется для локального прогноза погоды Open-Meteo для часов.</string>
 	<key>NSCameraUsageDescription</key>

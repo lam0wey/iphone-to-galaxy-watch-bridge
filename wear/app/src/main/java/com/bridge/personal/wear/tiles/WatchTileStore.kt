@@ -51,6 +51,9 @@ object WatchTileStore {
     private const val KEY_JSON = "latest_summary_json"
     private const val KEY_PENDING_WATER = "pending_water_events"
 
+    @Volatile
+    private var cachedSnapshot: WatchTileSnapshot? = null
+
     fun currentDayKey(nowMs: Long = System.currentTimeMillis()): String {
         return SimpleDateFormat("yyyy_MM_dd", Locale.US).format(Date(nowMs))
     }
@@ -179,6 +182,11 @@ object WatchTileStore {
             if (obj.optString("id") != id) next.put(obj)
         }
         prefs.edit().putString(KEY_PENDING_WATER, next.toString()).apply()
+    }
+
+    fun requestTileUpdate(context: Context, serviceClass: Class<out TileService>) {
+        val updater = runCatching { TileService.getUpdater(context) }.getOrNull() ?: return
+        runCatching { updater.requestUpdate(serviceClass) }
     }
 
     fun requestAllTileUpdates(context: Context) {

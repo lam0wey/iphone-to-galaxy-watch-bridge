@@ -655,6 +655,7 @@ class BridgeForegroundService : Service() {
         if (bundleId.isBlank()) return
         val expiresAt = System.currentTimeMillis() + durationMs
         BridgeRepository.setMuteRule(bundleId, true, expiresAt)
+        BridgeRepository.saveMutePrefs(this)
         val json = JSONObject()
             .put("bundleId", bundleId)
             .put("muted", true)
@@ -866,6 +867,7 @@ class BridgeForegroundService : Service() {
                 )
                 WatchTileStore.saveFromHealthSummaryJson(this, obj)
                 WatchTileStore.requestAllTileUpdates(this)
+                com.bridge.personal.wear.complications.BridgeComplicationUpdater.requestAllUpdates(this)
             }
             PacketType.DEVICE_CONTROL -> {
                 val statusBytes = DeviceControlHandler.handleCommand(this, frame.payload)

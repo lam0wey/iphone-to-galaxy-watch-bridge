@@ -36,5 +36,6 @@ class L2capFramingResumeTest {
     fun photoResumeOffset_validatesChunkBounds() {
         assertTrue(PhotoReceiver.isValidChunkBounds(16384L, 16384, 65536L))
         assertFalse(PhotoReceiver.isValidChunkBounds(60000L, 16384, 65536L))
+        assertFalse(PhotoReceiver.isValidChunkBounds(Long.MAX_VALUE - 10L, 100, 65536L))
     }
 }

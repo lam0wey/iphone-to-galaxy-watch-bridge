@@ -36,4 +36,29 @@ enum AppGroupStore {
         }
         return decoded
     }
+
+    static func consumePendingWaterDelta() -> Int {
+        let delta = defaults.integer(forKey: "pending_water_delta_ml")
+        if delta != 0 {
+            defaults.removeObject(forKey: "pending_water_delta_ml")
+        }
+        return delta
+    }
+
+    static func consumePendingPowerPreset() -> String? {
+        guard let preset = defaults.string(forKey: "pending_power_preset") else { return nil }
+        defaults.removeObject(forKey: "pending_power_preset")
+        return preset
+    }
+
+    static func consumePendingFocusDnd() -> (Bool, Bool)? {
+        guard defaults.object(forKey: "pending_focus_dnd") != nil else { return nil }
+        let dnd = defaults.bool(forKey: "pending_focus_dnd")
+        let dim = defaults.object(forKey: "pending_focus_bedtime_dim") != nil
+            ? defaults.bool(forKey: "pending_focus_bedtime_dim")
+            : true
+        defaults.removeObject(forKey: "pending_focus_dnd")
+        defaults.removeObject(forKey: "pending_focus_bedtime_dim")
+        return (dnd, dim)
+    }
 }

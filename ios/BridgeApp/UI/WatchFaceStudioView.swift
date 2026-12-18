@@ -181,9 +181,26 @@ struct WatchFaceStudioView: View {
         }
     }
 
+    private static let time24SecFmt: DateFormatter = {
+        let df = DateFormatter(); df.dateFormat = "HH:mm:ss"; return df
+    }()
+    private static let time24Fmt: DateFormatter = {
+        let df = DateFormatter(); df.dateFormat = "HH:mm"; return df
+    }()
+    private static let time12SecFmt: DateFormatter = {
+        let df = DateFormatter(); df.dateFormat = "h:mm:ss"; return df
+    }()
+    private static let time12Fmt: DateFormatter = {
+        let df = DateFormatter(); df.dateFormat = "h:mm"; return df
+    }()
+    private static let ruDateFmt: DateFormatter = {
+        let df = DateFormatter(); df.locale = Locale(identifier: "ru_RU"); df.dateFormat = "EEE, d MMM"; return df
+    }()
+
     private var previewSection: some View {
         VStack(spacing: 10) {
-            TimelineView(.periodic(from: .now, by: 1)) { ctx in
+            let interval: TimeInterval = (draft.showSeconds && draft.style != WatchFaceStyle.numericDuo.rawValue) ? 1 : 60
+            TimelineView(.periodic(from: .now, by: interval)) { ctx in
                 watchDialPreview(date: ctx.date)
             }
             Text("На часах: долгое нажатие на экран → «Добавить циферблат» → Bridge Watch Face")
@@ -546,20 +563,16 @@ struct WatchFaceStudioView: View {
     }
 
     private func formattedTime(date: Date) -> String {
-        let df = DateFormatter()
-        df.dateFormat = draft.use24Hour
-            ? (draft.showSeconds ? "HH:mm:ss" : "HH:mm")
-            : (draft.showSeconds ? "h:mm:ss" : "h:mm")
+        let df = draft.use24Hour
+            ? (draft.showSeconds ? Self.time24SecFmt : Self.time24Fmt)
+            : (draft.showSeconds ? Self.time12SecFmt : Self.time12Fmt)
         return df.string(from: date)
     }
 
     private func slotText(_ raw: String, date: Date) -> String {
         switch WatchFaceSlot(rawValue: raw) ?? .none {
         case .date:
-            let df = DateFormatter()
-            df.locale = Locale(identifier: "ru_RU")
-            df.dateFormat = "EEE, d MMM"
-            return df.string(from: date)
+            return Self.ruDateFmt.string(from: date)
         case .steps:
             return "\(bridge.healthKit.todaySummary.totalSteps) ш"
         case .hr:

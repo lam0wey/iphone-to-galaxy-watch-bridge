@@ -125,6 +125,13 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
     private var activeBlePhotoQueue: [PreparedOriginalPhoto] = []
     private var photoResumeOffsets: [String: Int64] = [:]
     private var photoAckSemaphores: [String: DispatchSemaphore] = [:]
+    private var isSendingBlePhotos = false
+    private var completedPhotoIds: Set<String> = []
+    private static let logTimeFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "HH:mm:ss"
+        return df
+    }()
     private var l2capRetryCount = 0
     private var isOpeningL2cap = false
     private var l2capRetryWorkItem: DispatchWorkItem?
@@ -1339,7 +1346,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
                     title: "Быстрый ответ с часов",
                     body: "«\(replyText)» для \(title) скопировано в буфер обмена"
                 )
-                log("Quick reply copied: \(replyText)")
+                log("Quick reply copied (\(replyText.count) chars)")
             }
         case .backupSync:
             let jsonData = (try? (frame.payload as NSData).decompressed(using: .zlib) as Data) ?? frame.payload
@@ -1490,9 +1497,7 @@ final class BluetoothBridgeManager: NSObject, ObservableObject {
 
     private func log(_ message: String) {
         logBuffer.append(level: "INFO", category: "BLE", message: message)
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss"
-        let line = "[\(formatter.string(from: Date()))] \(message)"
+        let line = "[\(Self.logTimeFormatter.string(from: Date()))] \(message)"
         let append = {
             self.logs.insert(line, at: 0)
             if self.logs.count > 40 { self.logs.removeLast() }

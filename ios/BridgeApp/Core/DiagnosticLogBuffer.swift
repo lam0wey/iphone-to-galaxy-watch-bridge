@@ -35,18 +35,23 @@ final class DiagnosticLogBuffer {
         queue.sync { entries }
     }
 
-    static func sanitize(_ text: String) -> String {
-        var result = text
+    private static let compiledRules: [(NSRegularExpression, String)] = {
         let patterns: [(String, String)] = [
             (#"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}"#, "[EMAIL]"),
             (#"\+?\d[\d\-\s\(\)]{7,}\d"#, "[PHONE]"),
             (#"\b\d{4,8}\b"#, "[CODE]")
         ]
-        for (pattern, replacement) in patterns {
-            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
-                let range = NSRange(result.startIndex..<result.endIndex, in: result)
-                result = regex.stringByReplacingMatches(in: result, options: [], range: range, withTemplate: replacement)
-            }
+        return patterns.compactMap { pattern, replacement in
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+            return (regex, replacement)
+        }
+    }()
+
+    static func sanitize(_ text: String) -> String {
+        var result = text
+        for (regex, replacement) in compiledRules {
+            let range = NSRange(result.startIndex..<result.endIndex, in: result)
+            result = regex.stringByReplacingMatches(in: result, options: [], range: range, withTemplate: replacement)
         }
         return result
     }

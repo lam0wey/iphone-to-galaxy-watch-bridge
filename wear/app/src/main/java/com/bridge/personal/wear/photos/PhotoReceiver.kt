@@ -35,7 +35,8 @@ class PhotoReceiver(
         const val MIN_FREE_MARGIN_BYTES = 5L * 1024L * 1024L
 
         fun isValidChunkBounds(offset: Long, dataLen: Int, totalBytes: Long): Boolean {
-            return offset >= 0L && dataLen >= 0 && totalBytes in 1L..MAX_FILE_BYTES && (offset + dataLen) <= totalBytes
+            return offset >= 0L && dataLen >= 0 && totalBytes in 1L..MAX_FILE_BYTES &&
+                offset <= totalBytes && dataLen.toLong() <= totalBytes - offset
         }
 
         fun isPrivateLocalHttpUrl(rawUrl: String): Boolean {
