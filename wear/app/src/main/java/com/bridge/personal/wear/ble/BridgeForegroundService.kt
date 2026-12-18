@@ -870,19 +870,6 @@ class BridgeForegroundService : Service() {
             PacketType.DEVICE_CONTROL -> {
                 val statusBytes = DeviceControlHandler.handleCommand(this, frame.payload)
                 samsungSensorManager.ecoModeEnabled = DeviceControlHandler.isEcoMode(this)
-        healthManager.workoutSweatMlProvider = { samsungSensorManager.lastCompletedWorkoutSweatMl }
-
-        offBodyMonitor = OffBodyMonitor(this) { onWrist ->
-            handleOffBodyChanged(onWrist)
-        }
-        offBodyMonitor.start()
-        samsungSensorManager.isOnWristProvider = { offBodyMonitor.isOnWrist }
-        samsungSensorManager.onSleepStateChanged = { sleeping, _ ->
-            handleBedtimeDim(sleeping)
-            if (!sleeping) {
-                WatchTileStore.requestAllTileUpdates(this)
-            }
-        }
                 sendL2capPacket(PacketType.DEVICE_STATUS, statusBytes)
             }
             PacketType.USER_PROFILE -> {

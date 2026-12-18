@@ -33,11 +33,15 @@ class BridgeWatchFaceService : WatchFaceService() {
         )
     }
 
+    private class EmptySharedAssets : Renderer.SharedAssets {
+        override fun onDestroy() {}
+    }
+
     private inner class BridgeCanvasRenderer(
         surfaceHolder: SurfaceHolder,
         currentUserStyleRepository: CurrentUserStyleRepository,
         watchState: WatchState
-    ) : Renderer.CanvasRenderer2<BridgeCanvasRenderer.EmptySharedAssets>(
+    ) : Renderer.CanvasRenderer2<EmptySharedAssets>(
         surfaceHolder = surfaceHolder,
         currentUserStyleRepository = currentUserStyleRepository,
         watchState = watchState,
@@ -45,10 +49,6 @@ class BridgeWatchFaceService : WatchFaceService() {
         interactiveDrawModeUpdateDelayMillis = 1000L,
         clearWithBackgroundTintBeforeRenderingHighlightLayer = false
     ) {
-        inner class EmptySharedAssets : SharedAssets {
-            override fun onDestroy() {}
-        }
-
         override suspend fun createSharedAssets(): EmptySharedAssets = EmptySharedAssets()
 
         override fun render(
