@@ -22,11 +22,13 @@ struct BridgeWidgetProvider: TimelineProvider {
     }
 }
 
+private extension View {
+    @ViewBuilder
     func widgetBackground() -> some View {
         if #available(iOS 17.0, *) {
-            return self.containerBackground(.fill.tertiary, for: .widget)
+            self.containerBackground(.fill.tertiary, for: .widget)
         } else {
-            return self
+            self
         }
     }
 }
